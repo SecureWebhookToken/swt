@@ -21,16 +21,17 @@ const (
 	defaultExpiration    = 5 * time.Minute
 	defaultHashAlgorithm = "SHA3-256"
 	defaultMaxBodySize   = 32 << 20 // 32MB
+	jwtHeaderTyp         = "SWT"    // Custom type for identfying an JWT as a Secure Webhook Token
 	webhookClaim         = "webhook"
 
-	HeadMaxDataSize = 6 << 10
 	// Supported hash algorithms
-	SHA256   = "SHA-256"
-	SHA384   = "SHA-384"
-	SHA512   = "SHA-512"
-	SHA3_256 = "SHA3-256"
-	SHA3_384 = "SHA3-384"
-	SHA3_512 = "SHA3-512"
+	HeadMaxDataSize = 6 << 10
+	SHA256          = "SHA-256"
+	SHA384          = "SHA-384"
+	SHA512          = "SHA-512"
+	SHA3_256        = "SHA3-256"
+	SHA3_384        = "SHA3-384"
+	SHA3_512        = "SHA3-512"
 )
 
 var (
@@ -84,6 +85,9 @@ func NewWithClaims(c Claims, opts ...Option) *SecureWebhookToken {
 
 	// Create the JWT
 	swt.token = jwt.NewWithClaims(swt.token.Method, swt.token.Claims)
+	// Set the SWT specific Typ on the JWT Header
+	swt.token.Header["typ"] = jwtHeaderTyp
+
 	return swt
 }
 
