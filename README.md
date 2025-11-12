@@ -43,7 +43,7 @@ func main() {
 		URL:    url,
 		Issuer: "issuer",
 		Event:  "send.stars",
-		Data:   []byte(`{"username": "me", "stars": "567"}`),
+		data:   []byte(`{"username": "me", "stars": "567"}`),
 	}
 
 	req, err := swtReq.Build(secretKey)

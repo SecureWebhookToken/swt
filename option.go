@@ -1,8 +1,9 @@
 package swt
 
 import (
-	"github.com/golang-jwt/jwt/v5"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 type Option func(swt *SecureWebhookToken)
@@ -49,5 +50,11 @@ func WithAudience(ids ...string) Option {
 func WithSigningMethod(method *jwt.SigningMethodHMAC) Option {
 	return func(swt *SecureWebhookToken) {
 		swt.token.Method = method
+	}
+}
+
+func WithRetryCount(rc uint) Option {
+	return func(swt *SecureWebhookToken) {
+		swt.Claims().wc().Webhook.RetryCount = rc
 	}
 }

@@ -14,7 +14,6 @@ func generateClaims(issuer string) *swt.WebhookClaims {
 	return &swt.WebhookClaims{
 		Webhook: swt.Webhook{
 			Event: "user.create",
-			Data:  nil,
 		},
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer,

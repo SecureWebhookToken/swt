@@ -2,11 +2,12 @@ package swt_test
 
 import (
 	"fmt"
-	"github.com/SecureWebhookToken/swt"
-	"github.com/stretchr/testify/assert"
 	"io"
 	"net/http"
 	"testing"
+
+	"github.com/SecureWebhookToken/swt"
+	"github.com/stretchr/testify/assert"
 )
 
 func TestBuildRequest(t *testing.T) {
@@ -33,30 +34,7 @@ func TestBuildRequest(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:   "Build valid webhook HEAD request",
-			url:    url,
-			issuer: "me",
-			event:  "user.create",
-			data:   nil,
-			key:    secretKey,
-			want:   wantArgs{Method: http.MethodHead, URL: url, Body: nil},
-		},
-		{
-			name:   "Build valid webhook HEAD request",
-			url:    url,
-			issuer: "me",
-			event:  "user.create",
-			data:   []byte(`{"username":"me"}`),
-			key:    secretKey,
-			want: wantArgs{
-				Method:      http.MethodHead,
-				URL:         url,
-				Body:        nil,
-				ContentType: "application/json",
-			},
-		},
-		{
-			name:   "Build valid webhook POST request",
+			name:   "Build valid webhook request",
 			url:    url,
 			issuer: "me",
 			event:  "user.create",
@@ -70,13 +48,18 @@ func TestBuildRequest(t *testing.T) {
 			},
 		},
 		{
-			name:    "Build invalid webhook HEAD request, due to invalid json",
-			url:     url,
-			issuer:  "me",
-			event:   "user.create",
-			data:    []byte(`{"username:"test"}`),
-			key:     secretKey,
-			wantErr: swt.ErrInvalidJSON,
+			name:   "Build invalid webhook request, due to invalid json",
+			url:    url,
+			issuer: "me",
+			event:  "user.create",
+			data:   []byte(`{"username:"test"}`),
+			key:    secretKey,
+			want: wantArgs{
+				Method:      http.MethodPost,
+				URL:         url,
+				Body:        []byte(`{"username:"test"}`),
+				ContentType: "text/plain",
+			},
 		},
 	}
 
@@ -96,12 +79,10 @@ func TestBuildRequest(t *testing.T) {
 			assert.Equal(t, tt.want.Method, got.Method)
 			assert.Equal(t, tt.want.URL, got.URL.String())
 
-			if got.Method == http.MethodPost {
-				body, err := io.ReadAll(got.Body)
-				assert.NoError(t, err)
-				assert.Equal(t, tt.want.Body, body)
-				assert.Equal(t, tt.want.ContentType, got.Header.Get("Content-Type"))
-			}
+			body, err := io.ReadAll(got.Body)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.want.Body, body)
+			assert.Contains(t, got.Header.Get("Content-Type"), tt.want.ContentType)
 		})
 	}
 }

@@ -19,10 +19,11 @@ func main() {
 	go startServer()
 
 	swtReq := swt.Request{
-		URL:    url,
-		Issuer: "issuer",
-		Event:  "send.stars",
-		Data:   []byte(`{"username": "me", "stars": "567"}`),
+		URL:     url,
+		Issuer:  issuer,
+		Event:   "send.stars",
+		HashAlg: "sha-256",
+		Data:    []byte(`{"username": "me", "stars": "567"}`),
 	}
 
 	req, err := swtReq.Build(secretKey)
@@ -41,8 +42,9 @@ func main() {
 }
 
 func startServer() {
-	http.Handle("/webhook", swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken) error {
-		slog.Info("Successfully received token: " + token.String())
+	http.Handle("/webhook", swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken, data []byte) error {
+		slog.Info("Token: " + token.String())
+		slog.Info(fmt.Sprintf("Data: %s", data))
 
 		//Validate issuer
 		if token.Issuer() != issuer {

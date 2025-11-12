@@ -19,28 +19,27 @@ import (
 
 const (
 	defaultExpiration    = 5 * time.Minute
-	defaultHashAlgorithm = "SHA3-256"
+	defaultHashAlgorithm = "sha-256"
 	defaultMaxBodySize   = 32 << 20 // 32MB
-	jwtHeaderTyp         = "SWT"    // Custom type for identfying an JWT as a Secure Webhook Token
+	jwtHeaderTyp         = "SWT"    // Custom type for identifying an JWT as a Secure Webhook Token
 	webhookClaim         = "webhook"
 
 	// Supported hash algorithms
-	HeadMaxDataSize = 6 << 10
-	SHA256          = "SHA-256"
-	SHA384          = "SHA-384"
-	SHA512          = "SHA-512"
-	SHA3_256        = "SHA3-256"
-	SHA3_384        = "SHA3-384"
-	SHA3_512        = "SHA3-512"
+	SHA256   = "sha-256"
+	SHA384   = "sha-384"
+	SHA512   = "sha-512"
+	SHA3_256 = "sha3-256"
+	SHA3_384 = "sha3-384"
+	SHA3_512 = "sha3-512"
 )
 
 var (
 	ErrInvalidToken             = errors.New("invalid token - please use New or NewWithClaims to properly initialize token")
 	ErrMissingClaims            = errors.New("missing claims")
 	ErrInvalidOption            = errors.New("invalid option")
-	ErrInvalidJSON              = errors.New("invalid json data")
 	ErrInvalidData              = errors.New("invalid data")
 	ErrInvalidTokenHandler      = errors.New("invalid token handler function")
+	ErrInvalidHeaderClaim       = errors.New("invalid token header claim")
 	ErrUnsupportedHashAlgorithm = errors.New("unsupported hash algorithm")
 
 	// validSigningMethods defines the allowed symmetrical HMAC-SHA signing methods.
@@ -53,8 +52,9 @@ var (
 // New creates a SecureWebhookToken with the given issuer, event name, and data.
 // Can be further customized with additional Option parameters.
 // See Option for available functional parameters.
-func New(issuer, event string, data any, opts ...Option) *SecureWebhookToken {
-	claims := NewWebhookClaims(issuer, event, data)
+func New(issuer, event string, hash *Hash, opts ...Option) *SecureWebhookToken {
+	claims := NewWebhookClaims(issuer, event)
+	claims.Webhook.Hash = hash
 	return NewWithClaims(&claims, opts...)
 }
 
@@ -91,12 +91,11 @@ func NewWithClaims(c Claims, opts ...Option) *SecureWebhookToken {
 	return swt
 }
 
-// NewWebhookClaims creates WebhookClaims with a given issuer, event name and data, and the default registered claims.
-func NewWebhookClaims(issuer, event string, data any) WebhookClaims {
+// NewWebhookClaims creates WebhookClaims with a given issuer, event name and hash, and the default registered claims.
+func NewWebhookClaims(issuer, event string) WebhookClaims {
 	return WebhookClaims{
 		Webhook: Webhook{
 			Event: event,
-			Data:  data,
 		},
 		RegisteredClaims: newRegClaims(issuer),
 	}
@@ -108,11 +107,11 @@ type HandlerOptions struct {
 
 // NewHandlerFunc Creates a new http.HandlerFunc which will process an incoming
 // webhook request and pass the token, if valid, to the given handleFn.
-func NewHandlerFunc(secret []byte, handleFn func(*SecureWebhookToken) error, opts *HandlerOptions) http.HandlerFunc {
+func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data []byte) error, opts *HandlerOptions) http.HandlerFunc {
 	var (
-		token  *SecureWebhookToken
-		whData WebhookData
-		err    error
+		token *SecureWebhookToken
+		body  []byte
+		err   error
 	)
 
 	if handleFn == nil {
@@ -127,87 +126,63 @@ func NewHandlerFunc(secret []byte, handleFn func(*SecureWebhookToken) error, opt
 
 	logger := slog.Default().With("package", "github.com/SecureWebhookToken/swt")
 	return func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodHead, http.MethodPost:
-			authHeader := r.Header.Get("Authorization")
-			res := strings.Split(authHeader, "Bearer ")
-			if len(res) != 2 {
-				logger.Warn(fmt.Sprintf("invalid authorization header: %s", authHeader), "request", r)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-
-			tokenStr := strings.TrimSpace(res[1])
-			token, err = Parse(tokenStr, secret)
-			if err != nil {
-				logger.Warn(fmt.Sprintf("parse token error: %v", err), "request", r)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-		default:
+		if r.Method != http.MethodPost {
 			logger.Warn(fmt.Sprintf("method not allowed: %s", r.Method), "request", r)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 
-		// Handle POST method differently
-		if r.Method == http.MethodPost {
-			if r.ContentLength == -1 {
-				logger.Error("unknown content length", "error", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
+		authHeader := r.Header.Get("Authorization")
+		res := strings.Split(authHeader, "Bearer ")
+		if len(res) != 2 {
+			logger.Warn(fmt.Sprintf("invalid authorization header: %s", authHeader), "request", r)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 
-			wh, _ := token.Claims().GetWebhook()
-			rawData, err := json.Marshal(wh.Data)
+		tokenStr := strings.TrimSpace(res[1])
+		token, err = Parse(tokenStr, secret)
+		if err != nil {
+			logger.Warn(fmt.Sprintf("parse token error: %v", err), "request", r)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if r.ContentLength == -1 {
+			logger.Error("unknown content length", "error", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		wh, _ := token.Claims().GetWebhook()
+
+		// Limit the request body to a given size to prevent wasting server resources by malicious clients
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, opts.MaxBodySize))
+
+		var maxBytesError *http.MaxBytesError
+		if errors.As(err, &maxBytesError) {
+			logger.Error("max request size reached", "error", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if err != nil {
+			logger.Error("failed to read request body", "error", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+
+		if len(body) > 0 {
+			err = validateBody(&wh, body)
 			if err != nil {
-				logger.Error("failed to parse webhook data", "error", err)
+				logger.Error("failed to validate request body", "error", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-
-			err = json.Unmarshal(rawData, &whData)
-			if err != nil {
-				logger.Error("failed to parse webhook data", "error", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-
-			if whData.Size != r.ContentLength {
-				logger.Error(fmt.Sprintf("wrong body size! expect content length of %d but got %d", whData.Size, r.ContentLength))
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-
-			// Limit the request body to a given size to prevent wasting server resources by malicious clients
-			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, opts.MaxBodySize))
-
-			var maxBytesError *http.MaxBytesError
-			if errors.As(err, &maxBytesError) {
-				logger.Error("max body size reached", "error", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-
-			if err != nil {
-				logger.Error("failed to read body", "error", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-
-			err = validateBody(&whData, body)
-			if err != nil {
-				logger.Error("failed to validate signature", "error", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-
-			// Override the webhook data with the data from the request body
-			token.Claims().wc().Webhook.Data = body
 		}
 
 		// Pass the valid token to the handler function
-		err = handleFn(token)
+		err = handleFn(token, body)
 		if err != nil {
 			logger.Error("handleFn error!", "error", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -243,6 +218,10 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
 	)
+
+	if typ, ok := swt.token.Header["typ"]; !ok || typ != jwtHeaderTyp {
+		return nil, fmt.Errorf("%w: header claim typ=SWT expected", ErrInvalidHeaderClaim)
+	}
 
 	if err != nil {
 		return nil, err
@@ -344,15 +323,66 @@ func (swt *SecureWebhookToken) String() string {
 }
 
 type Webhook struct {
-	Event string `json:"event"` // Event name. Should have the form EVENT_NAME.ACTIVITY (e.g., user.created or pull_request.merged)
-	Data  any    `json:"data,omitempty"`
+	Event      string `json:"event"` // Event name. Should have the form EVENT_NAME.ACTIVITY (e.g., user.created or pull_request.merged)
+	Hash       *Hash  `json:"hash,omitempty"`
+	RetryCount uint   `json:"retry_count"`
 }
 
-type WebhookData struct {
-	Hash    string `json:"hash"`              // Hash string produced by the used HashAlg or sha3-256 by default
-	HashAlg string `json:"hashAlg,omitempty"` // Hash algorithm is used to verify data integrity
-	Size    int64  `json:"size"`              // Size of the payload in bytes
+type Hash string
+
+func NewHash(alg string, data []byte) *Hash {
+	if alg == "" {
+		alg = defaultHashAlgorithm
+	}
+	if data != nil {
+		hSum, err := HashSum(alg, data)
+		if err != nil {
+			panic(err)
+		}
+		h := Hash(strings.ToLower(alg) + ":" + hSum)
+		return &h
+	}
+	return nil
 }
+
+func NewHashFromString(input string) *Hash {
+	h := Hash(strings.ToLower(input))
+	return &h
+}
+
+func (h *Hash) parts() (algo, sum string) {
+	res := strings.Split(string(*h), ":")
+	if len(res) != 2 {
+		return "", ""
+	}
+	return res[0], res[1]
+}
+
+func (h *Hash) Algorithm() string {
+	alg, _ := h.parts()
+	return alg
+}
+
+func (h *Hash) Sum() string {
+	_, sum := h.parts()
+	return sum
+}
+
+func (h *Hash) String() string {
+	alg, sum := h.parts()
+	if alg == "" && sum == "" {
+		return ""
+	}
+	return alg + ":" + sum
+}
+
+//func (h *Hash) Decode() (string, string, error) {
+//	res := strings.Split(string(*h), ":")
+//	if len(res) != 2 {
+//		return "", "", fmt.Errorf("wrong format! expect <HASH-ALGO>:<HASH_VALUE>")
+//	}
+//	return res[0], res[1], nil
+//}
 
 type Claims interface {
 	GetID() (string, error)
@@ -440,7 +470,7 @@ func HashSum(hashAlg string, body []byte) (string, error) {
 		hashAlg = defaultHashAlgorithm
 	}
 
-	switch strings.ToUpper(hashAlg) {
+	switch strings.ToLower(hashAlg) {
 	case SHA256:
 		hash = fmt.Sprintf("%x", sha256.Sum256(body))
 	case SHA384:
@@ -461,12 +491,12 @@ func HashSum(hashAlg string, body []byte) (string, error) {
 }
 
 // validateBody validates the given body against the used hash function and signature.
-func validateBody(whData *WebhookData, body []byte) error {
-	hash, err := HashSum(whData.HashAlg, body)
+func validateBody(wh *Webhook, body []byte) error {
+	hs, err := HashSum(wh.Hash.Algorithm(), body)
 	if err != nil {
 		return err
 	}
-	if hash != whData.Hash {
+	if hs != wh.Hash.Sum() {
 		return ErrInvalidData
 	}
 

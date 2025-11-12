@@ -21,7 +21,6 @@ func main() {
 		WebhookClaims: swt.NewWebhookClaims(
 			"me",
 			"foo-bar.test",
-			map[string]interface{}{"foo": "bar", "bar": "baz"},
 		),
 	}
 
