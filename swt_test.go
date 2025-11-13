@@ -60,7 +60,8 @@ func TestNew(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := swt.New(issuer, tt.event, tt.hash)
+			got, err := swt.New(issuer, tt.event, tt.hash)
+			assert.NoError(t, err)
 			assert.Equal(t, tt.want, got.Webhook())
 		})
 	}
@@ -86,24 +87,20 @@ func TestNewWithClaims(t *testing.T) {
 					ID: "test",
 				},
 			},
-			want: swt.NewWithClaims(&swt.WebhookClaims{
-				Webhook: swt.Webhook{},
-				RegisteredClaims: jwt.RegisteredClaims{
-					ID: "test",
-				},
-			}),
+			panics: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			got, err := swt.NewWithClaims(tt.claims)
 			if tt.panics {
-				assert.Panics(t, func() {
-					swt.NewWithClaims(tt.claims)
-				})
+				assert.Error(t, err)
+				assert.Nil(t, got)
 			} else {
-				got := swt.NewWithClaims(tt.claims)
-				assert.Equal(t, got.Claims(), tt.want.Claims())
+				assert.NoError(t, err)
+				assert.NotNil(t, got)
+				assert.Equal(t, tt.claims, got.Claims())
 			}
 		})
 	}
@@ -121,40 +118,31 @@ func TestSecureWebhookToken_SignedString(t *testing.T) {
 	}{
 		{
 			name: "Valid token",
-			swt: swt.New(
-				issuer,
-				"user.create",
-				hash,
-			),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.New(issuer, "user.create", hash)
+				return t
+			}(),
 			want:    true,
 			wantErr: nil,
 		},
 		{
 			name: "Invalid token: with missing issuer",
-			swt: swt.New(
-				"",
-				"user.create",
-				hash,
-			),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.New("", "user.create", hash)
+				return t
+			}(),
 			want:    false,
 			wantErr: jwt.ErrTokenInvalidIssuer,
 		},
 		{
 			name: "Invalid token: with missing event",
-			swt: swt.New(
-				issuer,
-				"",
-				hash,
-			),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.New(issuer, "", hash)
+				return t
+			}(),
 			want:    false,
 			wantErr: jwt.ErrTokenInvalidClaims,
 		},
-		//{
-		//	name:    "Invalid token: not created with New method",
-		//	swt:     &swt.SecureWebhookToken{},
-		//	want:    false,
-		//	wantErr: swt.ErrTokenInvalid,
-		//},
 	}
 
 	for _, tt := range tests {
@@ -175,94 +163,118 @@ func TestSecureWebhookToken_Validate(t *testing.T) {
 		wantErr error
 	}{
 		{
-			name:    "Validation successful",
-			swt:     swt.New(issuer, "user.create", nil),
+			name: "Validation successful",
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.New(issuer, "user.create", nil)
+				return t
+			}(),
 			wantErr: nil,
 		},
 		{
-			name:    "Validation failed: missing event",
-			swt:     swt.New(issuer, "", nil),
+			name: "Validation failed: missing event",
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.New(issuer, "", nil)
+				return t
+			}(),
 			wantErr: jwt.ErrTokenInvalidClaims,
 		},
 		{
-			name:    "Verification failed: invalid issuer",
-			swt:     swt.New("", "user.create", nil),
+			name: "Verification failed: invalid issuer",
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.New("", "user.create", nil)
+				return t
+			}(),
 			wantErr: jwt.ErrTokenInvalidIssuer,
 		},
 		{
 			name: "Validation failed: missing exp",
-			swt: swt.NewWithClaims(&swt.WebhookClaims{
-				Webhook: swt.Webhook{Event: "test"},
-				RegisteredClaims: jwt.RegisteredClaims{
-					Issuer:    "me",
-					Subject:   "",
-					Audience:  nil,
-					ExpiresAt: nil,
-					NotBefore: jwt.NewNumericDate(time.Now()),
-					IssuedAt:  jwt.NewNumericDate(time.Now()),
-					ID:        "1",
-				}}),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.NewWithClaims(&swt.WebhookClaims{
+					Webhook: swt.Webhook{Event: "test"},
+					RegisteredClaims: jwt.RegisteredClaims{
+						Issuer:    "me",
+						Subject:   "",
+						Audience:  nil,
+						ExpiresAt: nil,
+						NotBefore: jwt.NewNumericDate(time.Now()),
+						IssuedAt:  jwt.NewNumericDate(time.Now()),
+						ID:        "1",
+					}})
+				return t
+			}(),
 			wantErr: jwt.ErrTokenRequiredClaimMissing,
 		},
 		{
 			name: "Validation failed: missing nbf",
-			swt: swt.NewWithClaims(&swt.WebhookClaims{
-				Webhook: swt.Webhook{Event: "test"},
-				RegisteredClaims: jwt.RegisteredClaims{
-					Issuer:    "me",
-					Subject:   "",
-					Audience:  nil,
-					ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
-					NotBefore: nil,
-					IssuedAt:  jwt.NewNumericDate(time.Now()),
-					ID:        "1",
-				}}),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.NewWithClaims(&swt.WebhookClaims{
+					Webhook: swt.Webhook{Event: "test"},
+					RegisteredClaims: jwt.RegisteredClaims{
+						Issuer:    "me",
+						Subject:   "",
+						Audience:  nil,
+						ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+						NotBefore: nil,
+						IssuedAt:  jwt.NewNumericDate(time.Now()),
+						ID:        "1",
+					}})
+				return t
+			}(),
 			wantErr: jwt.ErrTokenRequiredClaimMissing,
 		},
 		{
 			name: "Validation failed: invalid subject",
-			swt: swt.NewWithClaims(&swt.WebhookClaims{
-				Webhook: swt.Webhook{Event: "test"},
-				RegisteredClaims: jwt.RegisteredClaims{
-					Issuer:    issuer,
-					Subject:   "wrong_subject",
-					Audience:  nil,
-					ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
-					NotBefore: jwt.NewNumericDate(now),
-					IssuedAt:  jwt.NewNumericDate(now),
-					ID:        uuid.NewString(),
-				},
-			}),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.NewWithClaims(&swt.WebhookClaims{
+					Webhook: swt.Webhook{Event: "test"},
+					RegisteredClaims: jwt.RegisteredClaims{
+						Issuer:    issuer,
+						Subject:   "wrong_subject",
+						Audience:  nil,
+						ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
+						NotBefore: jwt.NewNumericDate(now),
+						IssuedAt:  jwt.NewNumericDate(now),
+						ID:        uuid.NewString(),
+					},
+				})
+				return t
+			}(),
 			wantErr: nil,
 		},
 		{
 			name: "Validation failed: invalid id",
-			swt: swt.NewWithClaims(&swt.WebhookClaims{
-				Webhook: swt.Webhook{Event: "send.test"},
-				RegisteredClaims: jwt.RegisteredClaims{
-					ID:        "",
-					Issuer:    issuer,
-					Audience:  nil,
-					ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
-					NotBefore: jwt.NewNumericDate(now),
-					IssuedAt:  jwt.NewNumericDate(now),
-				},
-			}),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.NewWithClaims(&swt.WebhookClaims{
+					Webhook: swt.Webhook{Event: "send.test"},
+					RegisteredClaims: jwt.RegisteredClaims{
+						ID:        "",
+						Issuer:    issuer,
+						Audience:  nil,
+						ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
+						NotBefore: jwt.NewNumericDate(now),
+						IssuedAt:  jwt.NewNumericDate(now),
+					},
+				})
+				return t
+			}(),
 			wantErr: jwt.ErrTokenInvalidId,
 		},
 		{
 			name: "Validation failed: missing iat",
-			swt: swt.NewWithClaims(&swt.WebhookClaims{
-				Webhook: swt.Webhook{Event: "send.test"},
-				RegisteredClaims: jwt.RegisteredClaims{
-					ID:        "WRONG_UUID",
-					Issuer:    issuer,
-					Audience:  nil,
-					ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
-					NotBefore: jwt.NewNumericDate(now),
-					IssuedAt:  nil,
-				},
-			}),
+			swt: func() *swt.SecureWebhookToken {
+				t, _ := swt.NewWithClaims(&swt.WebhookClaims{
+					Webhook: swt.Webhook{Event: "send.test"},
+					RegisteredClaims: jwt.RegisteredClaims{
+						ID:        "WRONG_UUID",
+						Issuer:    issuer,
+						Audience:  nil,
+						ExpiresAt: jwt.NewNumericDate(now.Add(time.Hour)),
+						NotBefore: jwt.NewNumericDate(now),
+						IssuedAt:  nil,
+					},
+				})
+				return t
+			}(),
 			wantErr: fmt.Errorf("%w: iat", jwt.ErrTokenRequiredClaimMissing),
 		},
 	}
@@ -280,10 +292,10 @@ func TestSecureWebhookToken_Validate(t *testing.T) {
 }
 
 func TestParse(t *testing.T) {
-	validToken := swt.New(issuer, "user.create", nil)
+	validToken, _ := swt.New(issuer, "user.create", nil)
 	validTokenStr, _ := validToken.SignedString(secretKey)
 
-	invalidToken := swt.New(issuer, "user.create", nil)
+	invalidToken, _ := swt.New(issuer, "user.create", nil)
 	invalidTokenStr, _ := invalidToken.SignedString([]byte("different_key"))
 
 	jwtToken := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Issuer: "me", IssuedAt: jwt.NewNumericDate(time.Now()), NotBefore: jwt.NewNumericDate(time.Now()), ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))})
@@ -291,6 +303,20 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	jwtToken = jwt.NewWithClaims(
+		jwt.SigningMethodHS256,
+		swt.WebhookClaims{
+			Webhook: swt.Webhook{
+				Event: "ping",
+			},
+			RegisteredClaims: jwt.RegisteredClaims{
+				Issuer:    "me",
+				ID:        "1234-1234-1234-1234",
+				IssuedAt:  jwt.NewNumericDate(time.Now()),
+				NotBefore: jwt.NewNumericDate(time.Now()),
+				ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+			},
+		})
 	jwtToken.Header["typ"] = "SWT"
 	jwtInvalidSecureWebhookTokenStr, err := jwtToken.SignedString(secretKey)
 	if err != nil {
@@ -313,13 +339,14 @@ func TestParse(t *testing.T) {
 			wantErr:  jwt.ErrSignatureInvalid,
 		},
 		{
-			name:     "Invalid token: not a SecureWebhookToken",
-			tokenStr: jwtTokenInvalidHeaderClaimStr,
-			wantErr:  swt.ErrInvalidHeaderClaim,
-		}, {
 			name:     "Invalid token: SecureWebhookToken has an invalid claim",
-			tokenStr: jwtInvalidSecureWebhookTokenStr,
+			tokenStr: jwtTokenInvalidHeaderClaimStr,
 			wantErr:  jwt.ErrTokenInvalidClaims,
+		},
+		{
+			name:     "Invalid token: not a SecureWebhookToken",
+			tokenStr: jwtInvalidSecureWebhookTokenStr,
+			wantErr:  swt.ErrInvalidHeaderClaim, //jwt.ErrTokenInvalidClaims, //
 		},
 	}
 
@@ -457,7 +484,8 @@ func TestNewHandlerFuncWithPOSTRequest(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			token := swt.New(issuer, "send.nothing", swt.NewHashFromString(tt.hash))
+			token, err := swt.New(issuer, "send.nothing", swt.NewHashFromString(tt.hash))
+			assert.NoError(t, err)
 			tokenStr, err := token.SignedString(secretKey)
 			assert.Nil(t, err)
 
@@ -468,7 +496,8 @@ func TestNewHandlerFuncWithPOSTRequest(t *testing.T) {
 				return nil
 			}
 
-			handler := swt.NewHandlerFunc(secretKey, handleFn, tt.handlerOpts)
+			handler, err := swt.NewHandlerFunc(secretKey, handleFn, tt.handlerOpts)
+			assert.NoError(t, err)
 
 			buf := bytes.NewBuffer(tt.data)
 

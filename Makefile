@@ -49,7 +49,7 @@ _patch:
 	@echo "Updated version to: $(NEW_VERSION)"
 
 _git_commit_and_tag:
-	@git add .
+	@git add VERSION
 	@git commit --amend -C HEAD
 	@git tag v$(NEW_VERSION)
 	@echo In order to update tags run: git push origin v$(NEW_VERSION)

@@ -53,6 +53,14 @@ func WithSigningMethod(method *jwt.SigningMethodHMAC) Option {
 	}
 }
 
+// WithRetryCount sets the retry count for the webhook token.
+// This is metadata that indicates how many times this webhook delivery has been attempted.
+// The receiver can use this to:
+// - Track delivery attempts
+// - Apply different handling logic for retries (e.g., idempotency checks)
+// - Implement exponential backoff strategies
+// Note: This library does not automatically implement retry logic - this is informational only.
+// Senders should increment this count when resending failed webhooks.
 func WithRetryCount(rc uint) Option {
 	return func(swt *SecureWebhookToken) {
 		swt.Claims().wc().Webhook.RetryCount = rc

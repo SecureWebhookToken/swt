@@ -26,6 +26,12 @@ func generateClaims(issuer string) *swt.WebhookClaims {
 	}
 }
 
+// Helper function to create tokens and ignore errors for test setup
+func mustNewWithClaims(claims swt.Claims, opts ...swt.Option) *swt.SecureWebhookToken {
+	token, _ := swt.NewWithClaims(claims, opts...)
+	return token
+}
+
 func TestWithID(t *testing.T) {
 	uuidStr := uuid.NewString()
 	tests := []struct {
@@ -36,13 +42,13 @@ func TestWithID(t *testing.T) {
 	}{
 		{
 			name:    "Set an empty id",
-			swt:     swt.NewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithID("")),
+			swt:     mustNewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithID("")),
 			want:    "",
 			wantErr: jwt.ErrTokenInvalidId,
 		},
 		{
 			name: "Set a valid uuid",
-			swt:  swt.NewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithID(uuidStr)),
+			swt:  mustNewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithID(uuidStr)),
 			want: uuidStr,
 		},
 	}
@@ -65,12 +71,12 @@ func TestWithSubject(t *testing.T) {
 	}{
 		{
 			name: "Set an empty subject",
-			swt:  swt.NewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithSubject("")),
+			swt:  mustNewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithSubject("")),
 			want: "",
 		},
 		{
 			name: "Set a non-empty subject",
-			swt:  swt.NewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithSubject("12349393828")),
+			swt:  mustNewWithClaims(generateClaims("securewebhooktoken.github.io"), swt.WithSubject("12349393828")),
 			want: "12349393828",
 		},
 	}
@@ -91,13 +97,13 @@ func TestWithIssuer(t *testing.T) {
 	}{
 		{
 			name:    "Set an empty issuer",
-			swt:     swt.NewWithClaims(generateClaims("")),
+			swt:     mustNewWithClaims(generateClaims("")),
 			want:    "",
 			wantErr: jwt.ErrTokenInvalidIssuer,
 		},
 		{
 			name: "Set a not empty issuer",
-			swt:  swt.NewWithClaims(generateClaims(issuer)),
+			swt:  mustNewWithClaims(generateClaims(issuer)),
 			want: issuer,
 		},
 	}
@@ -105,7 +111,6 @@ func TestWithIssuer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, gotErr := tt.swt.SignedString(secretKey)
 			if tt.wantErr != nil {
-				//t.Log(tt.wantErr.Error())
 				assert.ErrorContains(t, gotErr, tt.wantErr.Error())
 			}
 			iss, _ := tt.swt.Claims().GetIssuer()
@@ -123,22 +128,22 @@ func TestWithAudience(t *testing.T) {
 	}{
 		{
 			name: "Set no audience claim and expect the default case",
-			swt:  swt.NewWithClaims(generateClaims(issuer)),
+			swt:  mustNewWithClaims(generateClaims(issuer)),
 			want: nil,
 		},
 		{
 			name: "Set an empty audience",
-			swt:  swt.NewWithClaims(generateClaims(issuer), swt.WithAudience()),
+			swt:  mustNewWithClaims(generateClaims(issuer), swt.WithAudience()),
 			want: nil,
 		},
 		{
 			name: "Set one recipient as an audience claim",
-			swt:  swt.NewWithClaims(generateClaims(issuer), swt.WithAudience("me")),
+			swt:  mustNewWithClaims(generateClaims(issuer), swt.WithAudience("me")),
 			want: jwt.ClaimStrings{"me"},
 		},
 		{
 			name: "Set multiple recipients as an audience claim",
-			swt:  swt.NewWithClaims(generateClaims(issuer), swt.WithAudience("me", "him", "her")),
+			swt:  mustNewWithClaims(generateClaims(issuer), swt.WithAudience("me", "him", "her")),
 			want: jwt.ClaimStrings{"me", "him", "her"},
 		},
 	}
@@ -156,14 +161,14 @@ func TestWithAudience(t *testing.T) {
 
 func TestWithExpiresAt(t *testing.T) {
 	want := jwt.NewNumericDate(now)
-	got := swt.NewWithClaims(generateClaims(issuer), swt.WithExpiresAt(now))
+	got := mustNewWithClaims(generateClaims(issuer), swt.WithExpiresAt(now))
 	exp, _ := got.Claims().GetExpirationTime()
 	assert.Equal(t, want, exp)
 }
 
 func TestWithNotBefore(t *testing.T) {
 	want := jwt.NewNumericDate(now)
-	got := swt.NewWithClaims(generateClaims(issuer), swt.WithNotBefore(now))
+	got := mustNewWithClaims(generateClaims(issuer), swt.WithNotBefore(now))
 	nbf, _ := got.Claims().GetNotBefore()
 	assert.Equal(t, want, nbf)
 }
@@ -177,25 +182,25 @@ func TestWithSigningMethod(t *testing.T) {
 	}{
 		{
 			name:    "Set no signing method and expect default one",
-			swt:     swt.NewWithClaims(generateClaims(issuer)),
+			swt:     mustNewWithClaims(generateClaims(issuer)),
 			want:    jwt.SigningMethodHS256.Alg(),
 			wantErr: nil,
 		},
 		{
 			name:    "Set signing method: HS256",
-			swt:     swt.NewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodHS256)),
+			swt:     mustNewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodHS256)),
 			want:    jwt.SigningMethodHS256.Alg(),
 			wantErr: nil,
 		},
 		{
 			name:    "Set signing method: HS384",
-			swt:     swt.NewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodHS384)),
+			swt:     mustNewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodHS384)),
 			want:    jwt.SigningMethodHS384.Alg(),
 			wantErr: nil,
 		},
 		{
 			name:    "Set signing method: HS512",
-			swt:     swt.NewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodHS512)),
+			swt:     mustNewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodHS512)),
 			want:    jwt.SigningMethodHS512.Alg(),
 			wantErr: nil,
 		},
@@ -204,6 +209,37 @@ func TestWithSigningMethod(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.want, tt.swt.Algorithm())
+		})
+	}
+}
+
+func TestWithRetryCount(t *testing.T) {
+	tests := []struct {
+		name string
+		rc   uint
+		want uint
+	}{
+		{
+			name: "Set retry count to 0",
+			rc:   0,
+			want: 0,
+		},
+		{
+			name: "Set retry count to 1",
+			rc:   1,
+			want: 1,
+		},
+		{
+			name: "Set retry count to 5",
+			rc:   5,
+			want: 5,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			token := mustNewWithClaims(generateClaims(issuer), swt.WithRetryCount(tt.rc))
+			assert.Equal(t, tt.want, token.Webhook().RetryCount)
 		})
 	}
 }

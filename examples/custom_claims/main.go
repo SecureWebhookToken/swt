@@ -8,7 +8,10 @@ import (
 	"time"
 )
 
-var secretKey = []byte("topSecret")
+// WARNING: This is a weak secret for demonstration purposes only!
+// In production, use a strong, randomly generated secret key.
+// Generate one with: openssl rand -base64 32
+var secretKey = []byte("INSECURE-EXAMPLE-SECRET-DO-NOT-USE-IN-PRODUCTION")
 
 type CustomClaims struct {
 	Foo string `json:"foo"`
@@ -24,14 +27,18 @@ func main() {
 		),
 	}
 
-	token := swt.NewWithClaims(cc,
+	token, err := swt.NewWithClaims(cc,
 		swt.WithSubject("testing"),
 		swt.WithExpiresAt(time.Now().Add(15*time.Minute)),
 	)
+	if err != nil {
+		slog.Error("failed to create token", "error", err)
+		return
+	}
 
 	tokenStr, err := token.SignedString(secretKey)
 	if err != nil {
-		slog.Error("token creation failed", "error", err)
+		slog.Error("token signing failed", "error", err)
 		return
 	}
 

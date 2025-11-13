@@ -1,6 +1,7 @@
 package swt
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
@@ -52,7 +53,8 @@ var (
 // New creates a SecureWebhookToken with the given issuer, event name, and data.
 // Can be further customized with additional Option parameters.
 // See Option for available functional parameters.
-func New(issuer, event string, hash *Hash, opts ...Option) *SecureWebhookToken {
+// Returns an error if claims or options are invalid.
+func New(issuer, event string, hash *Hash, opts ...Option) (*SecureWebhookToken, error) {
 	claims := NewWebhookClaims(issuer, event)
 	claims.Webhook.Hash = hash
 	return NewWithClaims(&claims, opts...)
@@ -60,15 +62,16 @@ func New(issuer, event string, hash *Hash, opts ...Option) *SecureWebhookToken {
 
 // NewWithClaims creates a new SecureWebhookToken with the given Claims object.
 // Must be a pointer to an instance of WebhookClaims or a custom Claims instance, which embeds the WebhookClaims.
-func NewWithClaims(c Claims, opts ...Option) *SecureWebhookToken {
+// Returns an error if claims are nil, options are invalid, or signing method is "none".
+func NewWithClaims(c Claims, opts ...Option) (*SecureWebhookToken, error) {
 	if c == nil {
-		panic(ErrMissingClaims)
+		return nil, ErrMissingClaims
 	}
 
 	swt := &SecureWebhookToken{token: &jwt.Token{Claims: c}}
 	for _, opt := range opts {
 		if opt == nil {
-			panic(ErrInvalidOption)
+			return nil, ErrInvalidOption
 		}
 		opt(swt)
 	}
@@ -80,14 +83,14 @@ func NewWithClaims(c Claims, opts ...Option) *SecureWebhookToken {
 
 	// Disallow "none" JWT signing algorithm.
 	if swt.token.Method.Alg() == "none" {
-		panic(jwt.NoneSignatureTypeDisallowedError)
+		return nil, jwt.NoneSignatureTypeDisallowedError
 	}
 	// Create the JWT
 	swt.token = jwt.NewWithClaims(swt.token.Method, swt.token.Claims)
 	// Set the SWT specific Typ on the JWT Header
 	swt.token.Header["typ"] = jwtHeaderTyp
 
-	return swt
+	return swt, nil
 }
 
 // NewWebhookClaims creates WebhookClaims with a given issuer, event name and hash, and the default registered claims.
@@ -100,13 +103,25 @@ func NewWebhookClaims(issuer, event string) WebhookClaims {
 	}
 }
 
+// ReplayChecker is an interface for checking and recording token IDs to prevent replay attacks.
+// Implementations should store the jti (JWT ID) claim and reject tokens with previously seen IDs.
+type ReplayChecker interface {
+	// CheckAndRecord checks if a token ID has been seen before and records it if not.
+	// Returns an error if the token has already been processed (replay attack detected).
+	CheckAndRecord(ctx context.Context, jti string) error
+}
+
 type HandlerOptions struct {
-	MaxBodySize int64
+	MaxBodySize        int64         // Maximum allowed request body size (default: 32MB)
+	Logger             *slog.Logger  // Custom logger (default: slog.Default())
+	ReturnErrorDetails bool          // Return JSON error details in response body (default: false)
+	ReplayChecker      ReplayChecker // Optional replay attack protection
 }
 
 // NewHandlerFunc Creates a new http.HandlerFunc which will process an incoming
 // webhook request and pass the token, if valid, to the given handleFn.
-func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data []byte) error, opts *HandlerOptions) http.HandlerFunc {
+// Returns an error if handleFn is nil.
+func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data []byte) error, opts *HandlerOptions) (http.HandlerFunc, error) {
 	var (
 		token *SecureWebhookToken
 		body  []byte
@@ -114,7 +129,7 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 	)
 
 	if handleFn == nil {
-		panic(ErrInvalidTokenHandler)
+		return nil, ErrInvalidTokenHandler
 	}
 
 	if opts == nil {
@@ -123,7 +138,21 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		}
 	}
 
-	logger := slog.Default().With("package", "github.com/SecureWebhookToken/swt")
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger = logger.With("package", "github.com/SecureWebhookToken/swt")
+
+	// Helper for sending error responses
+	sendError := func(w http.ResponseWriter, status int, message string) {
+		w.WriteHeader(status)
+		if opts.ReturnErrorDetails {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+		}
+	}
+
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			logger.Warn(fmt.Sprintf("method not allowed: %s", r.Method), "request", r)
@@ -143,12 +172,22 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		token, err = Parse(tokenStr, secret)
 		if err != nil {
 			logger.Warn(fmt.Sprintf("parse token error: %v", err), "request", r)
-			w.WriteHeader(http.StatusBadRequest)
+			sendError(w, http.StatusBadRequest, "invalid or expired token")
 			return
 		}
 
+		// Check for replay attacks if replay checker is provided
+		if opts.ReplayChecker != nil {
+			jti, _ := token.Claims().GetID()
+			if err = opts.ReplayChecker.CheckAndRecord(r.Context(), jti); err != nil {
+				logger.Warn("replay attack detected", "jti", jti, "error", err)
+				sendError(w, http.StatusBadRequest, "duplicate token detected")
+				return
+			}
+		}
+
 		if r.ContentLength == -1 {
-			logger.Error("unknown content length", "error", err)
+			logger.Error("unknown content length", "request", r)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -183,12 +222,12 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		// Pass the valid token to the handler function
 		err = handleFn(token, body)
 		if err != nil {
-			logger.Error("handleFn error!", "error", err)
+			logger.Error("handleFn error!", "error", err, "token", token.String())
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
-	}
+	}, nil
 }
 
 // Parse parses a given token string, verifies it and returns a SecureWebhookToken if successful.
@@ -225,6 +264,23 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 	}
 
 	return swt, nil
+}
+
+// ParseWithContext parses a given token string with context support, verifies it and returns a SecureWebhookToken if successful.
+// The context can be used for cancellation and timeout control.
+func ParseWithContext(ctx context.Context, tokenStr string, key any) (*SecureWebhookToken, error) {
+	return ParseWithClaimsContext(ctx, tokenStr, &WebhookClaims{}, key)
+}
+
+// ParseWithClaimsContext parses a given token string and given claims with context support, verifies it and returns a SecureWebhookToken if successful.
+// The context can be used for cancellation and timeout control.
+func ParseWithClaimsContext(ctx context.Context, tokenStr string, claims Claims, key any) (*SecureWebhookToken, error) {
+	// Check context before doing any work
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	return ParseWithClaims(tokenStr, claims, key)
 }
 
 // SecureWebhookToken is a structure for secure webhook tokens.
@@ -300,21 +356,18 @@ func (swt *SecureWebhookToken) Validate() error {
 
 // String implements the Stringer interface for returning the SecureWebhookToken as a JSON string.
 func (swt *SecureWebhookToken) String() string {
-	out, _ := json.MarshalIndent(
-		struct {
-			Header    map[string]any `json:"header"`
-			Payload   jwt.Claims     `json:"payload"`
-			Signature string         `json:"signature"`
-			Validated bool           `json:"validated"`
-		}{
-			Header:    swt.token.Header,
-			Payload:   swt.token.Claims,
-			Signature: swt.token.EncodeSegment(swt.token.Signature),
-			Validated: swt.token.Valid,
-		},
-		"",
-		"  ",
-	)
+	tokenData := struct {
+		Header    map[string]any `json:"header"`
+		Payload   jwt.Claims     `json:"payload"`
+		Signature string         `json:"signature"`
+		Validated bool           `json:"validated"`
+	}{
+		Header:    swt.token.Header,
+		Payload:   swt.token.Claims,
+		Signature: swt.token.EncodeSegment(swt.token.Signature),
+		Validated: swt.token.Valid,
+	}
+	out, _ := json.Marshal(tokenData)
 
 	return string(out)
 }
@@ -327,19 +380,19 @@ type Webhook struct {
 
 type Hash string
 
-func NewHash(alg string, data []byte) *Hash {
+func NewHash(alg string, data []byte) (*Hash, error) {
 	if alg == "" {
 		alg = defaultHashAlgorithm
 	}
 	if data != nil {
 		hSum, err := HashSum(alg, data)
 		if err != nil {
-			panic(err)
+			return nil, err
 		}
 		h := Hash(strings.ToLower(alg) + ":" + hSum)
-		return &h
+		return &h, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func NewHashFromString(input string) *Hash {
@@ -420,7 +473,7 @@ func (wc *WebhookClaims) MapClaims() jwt.MapClaims {
 // Validate implements the jwt.ClaimsValidator interface to perform further required validation on specific claims.
 func (wc *WebhookClaims) Validate() error {
 	if wc.Issuer == "" {
-		return fmt.Errorf("%w: iss: must not be empty", jwt.ErrTokenInvalidIssuer)
+		return fmt.Errorf("%w: iss must not be empty", jwt.ErrTokenInvalidIssuer)
 	}
 
 	if wc.IssuedAt == nil {
@@ -436,11 +489,11 @@ func (wc *WebhookClaims) Validate() error {
 	}
 
 	if wc.Webhook.Event == "" {
-		return fmt.Errorf("%w: %s: must contain an event", jwt.ErrTokenInvalidClaims, webhookClaim)
+		return fmt.Errorf("%w: %s must contain an event", jwt.ErrTokenInvalidClaims, webhookClaim)
 	}
 
 	if wc.ID == "" {
-		return fmt.Errorf("%w: jti: must not be empty! a uuid or similar is recommended", jwt.ErrTokenInvalidId)
+		return fmt.Errorf("%w: jti must not be empty! a uuid or similar is recommended", jwt.ErrTokenInvalidId)
 	}
 
 	return nil

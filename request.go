@@ -2,7 +2,7 @@ package swt
 
 import (
 	"bytes"
-	"encoding/json"
+	"context"
 	"net/http"
 
 	"github.com/gabriel-vasile/mimetype"
@@ -18,10 +18,6 @@ type Request struct {
 	Data    []byte // Payload data to be sent with the request
 }
 
-func (r *Request) HasValidJSONData() bool {
-	return json.Valid(r.Data)
-}
-
 // Build can be used to create a http.Request for creating and sending a
 // SecureWebhookToken via POST method (the only allowed HTTP method for Secure Webhook Tokens).
 func (r *Request) Build(key any, opts ...Option) (*http.Request, error) {
@@ -33,10 +29,17 @@ func (r *Request) Build(key any, opts ...Option) (*http.Request, error) {
 
 	claims = NewWebhookClaims(r.Issuer, r.Event)
 	if len(r.Data) > 0 {
-		claims.Webhook.Hash = NewHash(r.HashAlg, r.Data)
+		hash, err := NewHash(r.HashAlg, r.Data)
+		if err != nil {
+			return nil, err
+		}
+		claims.Webhook.Hash = hash
 	}
 
-	swt := NewWithClaims(&claims, opts...)
+	swt, err := NewWithClaims(&claims, opts...)
+	if err != nil {
+		return nil, err
+	}
 	tokenStr, err := swt.SignedString(key)
 	if err != nil {
 		return nil, err
@@ -56,4 +59,21 @@ func (r *Request) Build(key any, opts ...Option) (*http.Request, error) {
 	}
 
 	return req, nil
+}
+
+// BuildWithContext creates an http.Request with context support for creating and sending a
+// SecureWebhookToken via POST method. The context can be used for cancellation and timeout control.
+func (r *Request) BuildWithContext(ctx context.Context, key any, opts ...Option) (*http.Request, error) {
+	// Check context before doing any work
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	req, err := r.Build(key, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	// Attach context to the request
+	return req.WithContext(ctx), nil
 }

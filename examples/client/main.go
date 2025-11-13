@@ -13,7 +13,10 @@ const (
 	url    = "http://localhost:8080/webhook"
 )
 
-var secretKey = []byte("test")
+// WARNING: This is a weak secret for demonstration purposes only!
+// In production, use a strong, randomly generated secret key.
+// Generate one with: openssl rand -base64 32
+var secretKey = []byte("INSECURE-EXAMPLE-SECRET-DO-NOT-USE-IN-PRODUCTION")
 
 func main() {
 	go startServer()
@@ -66,7 +69,7 @@ func main() {
 }
 
 func startServer() {
-	http.Handle("/webhook", swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken, data []byte) error {
+	handler, err := swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken, data []byte) error {
 		slog.Info("Successfully received token: " + token.String())
 
 		//Validate issuer
@@ -77,7 +80,13 @@ func startServer() {
 		slog.Info("Successfully received webhook data: " + string(data))
 
 		return nil
-	}, nil))
+	}, nil)
+	if err != nil {
+		slog.Error("Failed to create handler", "error", err)
+		return
+	}
+
+	http.Handle("/webhook", handler)
 
 	slog.Error("Server error", "error", http.ListenAndServe(":8080", nil))
 }
