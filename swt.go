@@ -82,7 +82,6 @@ func NewWithClaims(c Claims, opts ...Option) *SecureWebhookToken {
 	if swt.token.Method.Alg() == "none" {
 		panic(jwt.NoneSignatureTypeDisallowedError)
 	}
-
 	// Create the JWT
 	swt.token = jwt.NewWithClaims(swt.token.Method, swt.token.Claims)
 	// Set the SWT specific Typ on the JWT Header

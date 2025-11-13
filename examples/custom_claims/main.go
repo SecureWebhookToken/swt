@@ -67,7 +67,7 @@ func analyseToken(tokenStr string, claims swt.Claims) {
 		}
 	}
 
-	token, err := swt.Parse(tokenStr, secretKey)
+	token, err := swt.ParseWithClaims(tokenStr, &CustomClaims{}, secretKey)
 	if err != nil {
 		slog.Error("swt parsing failed", "error", err)
 		return
