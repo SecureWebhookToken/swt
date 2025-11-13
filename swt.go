@@ -207,7 +207,7 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 		return nil, jwt.ErrTokenInvalidClaims
 	}
 
-	swt.token, err = jwt.ParseWithClaims(
+	if swt.token, err = jwt.ParseWithClaims(
 		tokenStr,
 		claims,
 		func(token *jwt.Token) (any, error) {
@@ -216,14 +216,12 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 		jwt.WithValidMethods(validSigningMethods),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
-	)
+	); err != nil {
+		return nil, err
+	}
 
 	if typ, ok := swt.token.Header["typ"]; !ok || typ != jwtHeaderTyp {
 		return nil, fmt.Errorf("%w: header claim typ=SWT expected", ErrInvalidHeaderClaim)
-	}
-
-	if err != nil {
-		return nil, err
 	}
 
 	return swt, nil
@@ -491,6 +489,13 @@ func HashSum(hashAlg string, body []byte) (string, error) {
 
 // validateBody validates the given body against the used hash function and signature.
 func validateBody(wh *Webhook, body []byte) error {
+	if wh == nil {
+		return fmt.Errorf("%w: webhook cannot be nil", jwt.ErrTokenRequiredClaimMissing)
+	}
+	if wh.Hash == nil {
+		return fmt.Errorf("%w: webhook.hash cannot be nil", jwt.ErrTokenRequiredClaimMissing)
+	}
+
 	hs, err := HashSum(wh.Hash.Algorithm(), body)
 	if err != nil {
 		return err
