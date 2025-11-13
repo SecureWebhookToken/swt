@@ -373,14 +373,6 @@ func (h *Hash) String() string {
 	return alg + ":" + sum
 }
 
-//func (h *Hash) Decode() (string, string, error) {
-//	res := strings.Split(string(*h), ":")
-//	if len(res) != 2 {
-//		return "", "", fmt.Errorf("wrong format! expect <HASH-ALGO>:<HASH_VALUE>")
-//	}
-//	return res[0], res[1], nil
-//}
-
 type Claims interface {
 	GetID() (string, error)
 	GetWebhook() (Webhook, error)
@@ -398,7 +390,7 @@ func (wc *WebhookClaims) GetID() (string, error) {
 	return wc.ID, nil
 }
 
-// the `webhook` (SWT) claim. See https://www.ietf.org/archive/id/draft-knauer-secure-webhook-token-00.html#name-iana-considerations
+// the `webhook` (SWT) claim. See https://www.ietf.org/archive/id/draft-knauer-secure-webhook-token-01.html#name-json-web-token-claims-regis
 func (wc *WebhookClaims) GetWebhook() (Webhook, error) {
 	return wc.Webhook, nil
 }
