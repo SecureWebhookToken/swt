@@ -1,6 +1,7 @@
 package swt_test
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -83,6 +84,80 @@ func TestBuildRequest(t *testing.T) {
 			assert.NoError(t, err)
 			assert.Equal(t, tt.want.Body, body)
 			assert.Contains(t, got.Header.Get("Content-Type"), tt.want.ContentType)
+		})
+	}
+}
+
+
+func TestBuildRequestWithContext(t *testing.T) {
+	tests := []struct {
+		name    string
+		ctx     func() context.Context
+		request swt.Request
+		wantErr bool
+		errType error
+	}{
+		{
+			name: "Valid request with active context",
+			ctx:  func() context.Context { return context.Background() },
+			request: swt.Request{
+				URL:    "https://example.com/webhook",
+				Issuer: issuer,
+				Event:  "user.created",
+				Data:   []byte("test"),
+			},
+			wantErr: false,
+		},
+		{
+			name: "Cancelled context",
+			ctx: func() context.Context {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx
+			},
+			request: swt.Request{
+				URL:    "https://example.com/webhook",
+				Issuer: issuer,
+				Event:  "user.created",
+				Data:   []byte("test"),
+			},
+			wantErr: true,
+			errType: context.Canceled,
+		},
+		{
+			name: "Timeout context",
+			ctx: func() context.Context {
+				ctx, cancel := context.WithTimeout(context.Background(), 0)
+				defer cancel()
+				return ctx
+			},
+			request: swt.Request{
+				URL:    "https://example.com/webhook",
+				Issuer: issuer,
+				Event:  "user.created",
+				Data:   []byte("test"),
+			},
+			wantErr: true,
+			errType: context.DeadlineExceeded,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.request.BuildWithContext(tt.ctx(), secretKey)
+			if tt.wantErr {
+				assert.Error(t, err)
+				if tt.errType != nil {
+					assert.ErrorIs(t, err, tt.errType)
+				}
+				assert.Nil(t, got)
+			} else {
+				assert.NoError(t, err)
+				assert.NotNil(t, got)
+				assert.Equal(t, "POST", got.Method)
+				assert.Equal(t, tt.request.URL, got.URL.String())
+				assert.Contains(t, got.Header.Get("Authorization"), "Bearer ")
+			}
 		})
 	}
 }

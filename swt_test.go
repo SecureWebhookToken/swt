@@ -2,6 +2,7 @@ package swt_test
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -516,4 +517,588 @@ func TestNewHandlerFuncWithPOSTRequest(t *testing.T) {
 			assert.Equal(t, tt.expectedHTTPStatus, res.StatusCode)
 		})
 	}
+}
+
+func TestParseWithContext(t *testing.T) {
+	validToken, _ := swt.New(issuer, "user.create", nil)
+	validTokenStr, _ := validToken.SignedString(secretKey)
+
+	tests := []struct {
+		name     string
+		ctx      context.Context
+		tokenStr string
+		wantErr  bool
+		errType  error
+	}{
+		{
+			name:     "Valid token with active context",
+			ctx:      context.Background(),
+			tokenStr: validTokenStr,
+			wantErr:  false,
+		},
+		{
+			name:     "Cancelled context",
+			ctx:      func() context.Context { ctx, cancel := context.WithCancel(context.Background()); cancel(); return ctx }(),
+			tokenStr: validTokenStr,
+			wantErr:  true,
+			errType:  context.Canceled,
+		},
+		{
+			name: "Timeout context",
+			ctx: func() context.Context {
+				ctx, cancel := context.WithTimeout(context.Background(), 0)
+				defer cancel()
+				return ctx
+			}(),
+			tokenStr: validTokenStr,
+			wantErr:  true,
+			errType:  context.DeadlineExceeded,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := swt.ParseWithContext(tt.ctx, tt.tokenStr, secretKey)
+			if tt.wantErr {
+				assert.Error(t, err)
+				if tt.errType != nil {
+					assert.ErrorIs(t, err, tt.errType)
+				}
+				assert.Nil(t, got)
+			} else {
+				assert.NoError(t, err)
+				assert.NotNil(t, got)
+				assert.True(t, got.Valid())
+			}
+		})
+	}
+}
+
+func TestParseWithClaimsContext(t *testing.T) {
+	validToken, _ := swt.New(issuer, "user.create", nil)
+	validTokenStr, _ := validToken.SignedString(secretKey)
+
+	tests := []struct {
+		name     string
+		ctx      context.Context
+		tokenStr string
+		claims   swt.Claims
+		wantErr  bool
+		errType  error
+	}{
+		{
+			name:     "Valid token with active context",
+			ctx:      context.Background(),
+			tokenStr: validTokenStr,
+			claims:   &swt.WebhookClaims{},
+			wantErr:  false,
+		},
+		{
+			name:     "Cancelled context",
+			ctx:      func() context.Context { ctx, cancel := context.WithCancel(context.Background()); cancel(); return ctx }(),
+			tokenStr: validTokenStr,
+			claims:   &swt.WebhookClaims{},
+			wantErr:  true,
+			errType:  context.Canceled,
+		},
+		{
+			name: "Timeout context",
+			ctx: func() context.Context {
+				ctx, cancel := context.WithTimeout(context.Background(), 0)
+				defer cancel()
+				return ctx
+			}(),
+			tokenStr: validTokenStr,
+			claims:   &swt.WebhookClaims{},
+			wantErr:  true,
+			errType:  context.DeadlineExceeded,
+		},
+		{
+			name:     "Nil claims",
+			ctx:      context.Background(),
+			tokenStr: validTokenStr,
+			claims:   nil,
+			wantErr:  true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := swt.ParseWithClaimsContext(tt.ctx, tt.tokenStr, tt.claims, secretKey)
+			if tt.wantErr {
+				assert.Error(t, err)
+				if tt.errType != nil {
+					assert.ErrorIs(t, err, tt.errType)
+				}
+				assert.Nil(t, got)
+			} else {
+				assert.NoError(t, err)
+				assert.NotNil(t, got)
+				assert.True(t, got.Valid())
+			}
+		})
+	}
+}
+
+func TestNewHash(t *testing.T) {
+	testData := []byte("test")
+
+	tests := []struct {
+		name    string
+		alg     string
+		data    []byte
+		wantErr bool
+		wantAlg string
+	}{
+		{
+			name:    "SHA-256 (default)",
+			alg:     "",
+			data:    testData,
+			wantAlg: "sha-256",
+		},
+		{
+			name:    "SHA-256 (explicit)",
+			alg:     "sha-256",
+			data:    testData,
+			wantAlg: "sha-256",
+		},
+		{
+			name:    "SHA-384",
+			alg:     "sha-384",
+			data:    testData,
+			wantAlg: "sha-384",
+		},
+		{
+			name:    "SHA-512",
+			alg:     "sha-512",
+			data:    testData,
+			wantAlg: "sha-512",
+		},
+		{
+			name:    "SHA3-256",
+			alg:     "sha3-256",
+			data:    testData,
+			wantAlg: "sha3-256",
+		},
+		{
+			name:    "SHA3-384",
+			alg:     "sha3-384",
+			data:    testData,
+			wantAlg: "sha3-384",
+		},
+		{
+			name:    "SHA3-512",
+			alg:     "sha3-512",
+			data:    testData,
+			wantAlg: "sha3-512",
+		},
+		{
+			name:    "Unsupported algorithm",
+			alg:     "md5",
+			data:    testData,
+			wantErr: true,
+		},
+		{
+			name:    "Nil data",
+			alg:     "sha-256",
+			data:    nil,
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := swt.NewHash(tt.alg, tt.data)
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Nil(t, got)
+			} else {
+				if tt.data == nil {
+					assert.NoError(t, err)
+					assert.Nil(t, got)
+				} else {
+					assert.NoError(t, err)
+					assert.NotNil(t, got)
+					assert.Equal(t, tt.wantAlg, got.Algorithm())
+					assert.NotEmpty(t, got.Sum())
+				}
+			}
+		})
+	}
+}
+
+func TestNewHashFromString(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		wantAlg    string
+		wantSum    string
+		wantString string
+	}{
+		{
+			name:       "Valid SHA-256 hash",
+			input:      "sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+			wantAlg:    "sha-256",
+			wantSum:    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+			wantString: "sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		},
+		{
+			name:       "Uppercase algorithm name",
+			input:      "SHA-256:abc123",
+			wantAlg:    "sha-256",
+			wantSum:    "abc123",
+			wantString: "sha-256:abc123",
+		},
+		{
+			name:       "Empty string",
+			input:      "",
+			wantAlg:    "",
+			wantSum:    "",
+			wantString: "",
+		},
+		{
+			name:       "Invalid format (no colon)",
+			input:      "sha256abc123",
+			wantAlg:    "",
+			wantSum:    "",
+			wantString: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := swt.NewHashFromString(tt.input)
+			assert.NotNil(t, got)
+			assert.Equal(t, tt.wantAlg, got.Algorithm())
+			assert.Equal(t, tt.wantSum, got.Sum())
+			assert.Equal(t, tt.wantString, got.String())
+		})
+	}
+}
+
+func TestHashSum(t *testing.T) {
+	testData := []byte("test")
+
+	tests := []struct {
+		name     string
+		hashAlg  string
+		data     []byte
+		wantHash string
+		wantErr  bool
+	}{
+		{
+			name:     "Default (SHA-256)",
+			hashAlg:  "",
+			data:     testData,
+			wantHash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		},
+		{
+			name:     "SHA-256",
+			hashAlg:  "sha-256",
+			data:     testData,
+			wantHash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		},
+		{
+			name:     "SHA-384",
+			hashAlg:  "sha-384",
+			data:     testData,
+			wantHash: "768412320f7b0aa5812fce428dc4706b3cae50e02a64caa16a782249bfe8efc4b7ef1ccb126255d196047dfedf17a0a9",
+		},
+		{
+			name:     "SHA-512",
+			hashAlg:  "sha-512",
+			data:     testData,
+			wantHash: "ee26b0dd4af7e749aa1a8ee3c10ae9923f618980772e473f8819a5d4940e0db27ac185f8a0e1d5f84f88bc887fd67b143732c304cc5fa9ad8e6f57f50028a8ff",
+		},
+		{
+			name:     "SHA3-256",
+			hashAlg:  "sha3-256",
+			data:     testData,
+			wantHash: "36f028580bb02cc8272a9a020f4200e346e276ae664e45ee80745574e2f5ab80",
+		},
+		{
+			name:     "SHA3-384",
+			hashAlg:  "sha3-384",
+			data:     testData,
+			wantHash: "e516dabb23b6e30026863543282780a3ae0dccf05551cf0295178d7ff0f1b41eecb9db3ff219007c4e097260d58621bd",
+		},
+		{
+			name:     "SHA3-512",
+			hashAlg:  "sha3-512",
+			data:     testData,
+			wantHash: "9ece086e9bac491fac5c1d1046ca11d737b92a2b2ebd93f005d7b710110c0a678288166e7fbe796883a4f2e9b3ca9f484f521d0ce464345cc1aec96779149c14",
+		},
+		{
+			name:     "Uppercase algorithm name",
+			hashAlg:  "SHA-256",
+			data:     testData,
+			wantHash: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		},
+		{
+			name:    "Unsupported algorithm",
+			hashAlg: "md5",
+			data:    testData,
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := swt.HashSum(tt.hashAlg, tt.data)
+			if tt.wantErr {
+				assert.Error(t, err)
+				assert.Empty(t, got)
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, tt.wantHash, got)
+			}
+		})
+	}
+}
+
+func TestHashMethods(t *testing.T) {
+	hash := swt.NewHashFromString("sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+
+	t.Run("Algorithm", func(t *testing.T) {
+		assert.Equal(t, "sha-256", hash.Algorithm())
+	})
+
+	t.Run("Sum", func(t *testing.T) {
+		assert.Equal(t, "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", hash.Sum())
+	})
+
+	t.Run("String", func(t *testing.T) {
+		assert.Equal(t, "sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", hash.String())
+	})
+}
+
+func TestSecureWebhookTokenAccessorMethods(t *testing.T) {
+	// Create a test token
+	token, err := swt.New(issuer, "test.event", nil)
+	assert.NoError(t, err)
+
+	t.Run("Algorithm", func(t *testing.T) {
+		alg := token.Algorithm()
+		assert.Equal(t, "HS256", alg)
+	})
+
+	t.Run("Claims", func(t *testing.T) {
+		claims := token.Claims()
+		assert.NotNil(t, claims)
+		_, err := claims.GetIssuer()
+		assert.NoError(t, err)
+	})
+
+	t.Run("ID", func(t *testing.T) {
+		id := token.ID()
+		assert.NotEmpty(t, id)
+	})
+
+	t.Run("Issuer", func(t *testing.T) {
+		iss := token.Issuer()
+		assert.Equal(t, issuer, iss)
+	})
+
+	t.Run("Webhook", func(t *testing.T) {
+		wh := token.Webhook()
+		assert.Equal(t, "test.event", wh.Event)
+	})
+
+	t.Run("Valid - before signing", func(t *testing.T) {
+		assert.False(t, token.Valid())
+	})
+
+	t.Run("Valid - after parsing", func(t *testing.T) {
+		tokenStr, err := token.SignedString(secretKey)
+		assert.NoError(t, err)
+
+		parsed, err := swt.Parse(tokenStr, secretKey)
+		assert.NoError(t, err)
+		assert.True(t, parsed.Valid())
+	})
+
+	t.Run("String", func(t *testing.T) {
+		str := token.String()
+		assert.NotEmpty(t, str)
+		assert.Contains(t, str, "header")
+		assert.Contains(t, str, "payload")
+	})
+}
+
+func TestWebhookClaimsMethods(t *testing.T) {
+	claims := swt.NewWebhookClaims(issuer, "test.event")
+
+	t.Run("GetID", func(t *testing.T) {
+		id, err := claims.GetID()
+		assert.NoError(t, err)
+		assert.NotEmpty(t, id)
+	})
+
+	t.Run("GetWebhook", func(t *testing.T) {
+		wh, err := claims.GetWebhook()
+		assert.NoError(t, err)
+		assert.Equal(t, "test.event", wh.Event)
+	})
+
+	t.Run("MapClaims", func(t *testing.T) {
+		mc := claims.MapClaims()
+		assert.NotNil(t, mc)
+		assert.Equal(t, issuer, mc["iss"])
+		assert.NotNil(t, mc["webhook"])
+		assert.NotNil(t, mc["jti"])
+		assert.NotNil(t, mc["exp"])
+		assert.NotNil(t, mc["iat"])
+		assert.NotNil(t, mc["nbf"])
+	})
+}
+
+// mockReplayChecker implements ReplayChecker for testing
+type mockReplayChecker struct {
+	seenIDs map[string]bool
+	err     error
+}
+
+func (m *mockReplayChecker) CheckAndRecord(ctx context.Context, jti string) error {
+	if m.err != nil {
+		return m.err
+	}
+	if m.seenIDs[jti] {
+		return fmt.Errorf("duplicate token: %s", jti)
+	}
+	m.seenIDs[jti] = true
+	return nil
+}
+
+func TestNewHandlerFuncAdvancedScenarios(t *testing.T) {
+	t.Run("Invalid handleFn", func(t *testing.T) {
+		_, err := swt.NewHandlerFunc(secretKey, nil, nil)
+		assert.Error(t, err)
+		assert.ErrorIs(t, err, swt.ErrInvalidTokenHandler)
+	})
+
+	t.Run("ReturnErrorDetails option", func(t *testing.T) {
+		handleFn := func(token *swt.SecureWebhookToken, data []byte) error {
+			return nil
+		}
+
+		handler, err := swt.NewHandlerFunc(secretKey, handleFn, &swt.HandlerOptions{
+			ReturnErrorDetails: true,
+		})
+		assert.NoError(t, err)
+
+		// Test with invalid authorization header
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "InvalidFormat")
+		w := httptest.NewRecorder()
+		handler(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+		assert.Contains(t, w.Body.String(), "error")
+	})
+
+	t.Run("ReplayChecker - accepts new token", func(t *testing.T) {
+		token, _ := swt.New(issuer, "test", nil)
+		tokenStr, _ := token.SignedString(secretKey)
+
+		replayChecker := &mockReplayChecker{
+			seenIDs: make(map[string]bool),
+		}
+
+		handleFn := func(token *swt.SecureWebhookToken, data []byte) error {
+			return nil
+		}
+
+		handler, err := swt.NewHandlerFunc(secretKey, handleFn, &swt.HandlerOptions{
+			ReplayChecker: replayChecker,
+		})
+		assert.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		w := httptest.NewRecorder()
+		handler(w, req)
+
+		assert.Equal(t, http.StatusNoContent, w.Code)
+	})
+
+	t.Run("ReplayChecker - rejects duplicate token", func(t *testing.T) {
+		token, _ := swt.New(issuer, "test", nil)
+		tokenStr, _ := token.SignedString(secretKey)
+
+		replayChecker := &mockReplayChecker{
+			seenIDs: make(map[string]bool),
+		}
+
+		// First, mark the token as already seen
+		jti, _ := token.Claims().GetID()
+		replayChecker.seenIDs[jti] = true
+
+		handleFn := func(token *swt.SecureWebhookToken, data []byte) error {
+			return nil
+		}
+
+		handler, err := swt.NewHandlerFunc(secretKey, handleFn, &swt.HandlerOptions{
+			ReplayChecker: replayChecker,
+		})
+		assert.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		w := httptest.NewRecorder()
+		handler(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
+
+	t.Run("Invalid Authorization header - no Bearer", func(t *testing.T) {
+		handleFn := func(token *swt.SecureWebhookToken, data []byte) error {
+			return nil
+		}
+
+		handler, err := swt.NewHandlerFunc(secretKey, handleFn, nil)
+		assert.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "Basic dGVzdDp0ZXN0")
+		w := httptest.NewRecorder()
+		handler(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
+
+	t.Run("Invalid token string", func(t *testing.T) {
+		handleFn := func(token *swt.SecureWebhookToken, data []byte) error {
+			return nil
+		}
+
+		handler, err := swt.NewHandlerFunc(secretKey, handleFn, nil)
+		assert.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "Bearer invalid.token.string")
+		w := httptest.NewRecorder()
+		handler(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
+
+	t.Run("Handler function error", func(t *testing.T) {
+		token, _ := swt.New(issuer, "test", nil)
+		tokenStr, _ := token.SignedString(secretKey)
+
+		expectedErr := fmt.Errorf("handler error")
+		handleFn := func(token *swt.SecureWebhookToken, data []byte) error {
+			return expectedErr
+		}
+
+		handler, err := swt.NewHandlerFunc(secretKey, handleFn, nil)
+		assert.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		w := httptest.NewRecorder()
+		handler(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
 }

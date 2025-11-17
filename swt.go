@@ -164,7 +164,7 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		res := strings.Split(authHeader, "Bearer ")
 		if len(res) != 2 {
 			logger.Warn(fmt.Sprintf("invalid authorization header: %s", authHeader), "request", r)
-			w.WriteHeader(http.StatusBadRequest)
+			sendError(w, http.StatusBadRequest, "invalid authorization header")
 			return
 		}
 
@@ -188,7 +188,7 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 
 		if r.ContentLength == -1 {
 			logger.Error("unknown content length", "request", r)
-			w.WriteHeader(http.StatusBadRequest)
+			sendError(w, http.StatusBadRequest, "unknown content length")
 			return
 		}
 
@@ -200,13 +200,13 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
 			logger.Error("max request size reached", "error", err)
-			w.WriteHeader(http.StatusBadRequest)
+			sendError(w, http.StatusBadRequest, "max request size reached")
 			return
 		}
 
 		if err != nil {
 			logger.Error("failed to read request body", "error", err)
-			w.WriteHeader(http.StatusBadRequest)
+			sendError(w, http.StatusBadRequest, "failed to read request body")
 			return
 		}
 
@@ -214,7 +214,7 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 			err = validateBody(&wh, body)
 			if err != nil {
 				logger.Error("failed to validate request body", "error", err)
-				w.WriteHeader(http.StatusBadRequest)
+				sendError(w, http.StatusBadRequest, "failed to validate request body")
 				return
 			}
 		}
@@ -223,7 +223,7 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		err = handleFn(token, body)
 		if err != nil {
 			logger.Error("handleFn error!", "error", err, "token", token.String())
-			w.WriteHeader(http.StatusBadRequest)
+			sendError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
