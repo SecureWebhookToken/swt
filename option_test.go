@@ -204,6 +204,18 @@ func TestWithSigningMethod(t *testing.T) {
 			want:    jwt.SigningMethodHS512.Alg(),
 			wantErr: nil,
 		},
+		{
+			name:    "Set signing method: RS256 (Asymmetric)",
+			swt:     mustNewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodRS256)),
+			want:    jwt.SigningMethodRS256.Alg(),
+			wantErr: nil,
+		},
+		{
+			name:    "Set signing method: ES256 (Asymmetric)",
+			swt:     mustNewWithClaims(generateClaims(issuer), swt.WithSigningMethod(jwt.SigningMethodES256)),
+			want:    jwt.SigningMethodES256.Alg(),
+			wantErr: nil,
+		},
 	}
 
 	for _, tt := range tests {

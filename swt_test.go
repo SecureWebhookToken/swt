@@ -377,7 +377,7 @@ func TestNewHandlerFuncWithPOSTRequest(t *testing.T) {
 		{
 			name:               "empty body",
 			requestType:        http.MethodPost,
-			hash:               "sha-256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+			hash:               "",
 			data:               []byte{},
 			expectedHTTPStatus: http.StatusNoContent,
 		},
@@ -481,11 +481,24 @@ func TestNewHandlerFuncWithPOSTRequest(t *testing.T) {
 			handlerOpts:        &swt.HandlerOptions{MaxBodySize: 3},
 			expectedHTTPStatus: http.StatusBadRequest,
 		},
+		{
+			name:               "invalid: hash present but empty body",
+			requestType:        http.MethodPost,
+			hash:               "sha-256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+			data:               []byte{},
+			// This is tricky: if we use swt.New it might not add the hash if data is empty.
+			// But the test manually sets the hash.
+			expectedHTTPStatus: http.StatusBadRequest,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			token, err := swt.New(issuer, "send.nothing", swt.NewHashFromString(tt.hash))
+			var h *swt.Hash
+			if tt.hash != "" {
+				h = swt.NewHashFromString(tt.hash)
+			}
+			token, err := swt.New(issuer, "send.nothing", h)
 			assert.NoError(t, err)
 			tokenStr, err := token.SignedString(secretKey)
 			assert.Nil(t, err)
@@ -493,7 +506,11 @@ func TestNewHandlerFuncWithPOSTRequest(t *testing.T) {
 			handleFn := func(token *swt.SecureWebhookToken, reqData []byte) error {
 				assert.Equal(t, "send.nothing", token.Webhook().Event)
 				assert.Equal(t, tt.data, reqData)
-				assert.Equal(t, tt.hash, token.Webhook().Hash.String())
+				if tt.hash != "" {
+					assert.Equal(t, tt.hash, token.Webhook().Hash.String())
+				} else {
+					assert.Nil(t, token.Webhook().Hash)
+				}
 				return nil
 			}
 

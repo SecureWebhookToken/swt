@@ -7,7 +7,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/SecureWebhookToken/swt)](https://pkg.go.dev/github.com/SecureWebhookToken/swt)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
-SecureWebhookToken is an [Internet-Draft](https://datatracker.ietf.org/doc/draft-knauer-secure-webhook-token/)
+SecureWebhookToken is an [Internet-Draft](https://datatracker.ietf.org/doc/draft-knauer-secure-webhook-token-02/)
 for sending secure Webhooks, based on the [JWT](https://datatracker.ietf.org/doc/html/rfc7519) standard.
 See [Documentation](https://securewebhooktoken.github.io) for more details.
 

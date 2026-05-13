@@ -43,8 +43,15 @@ var (
 	ErrInvalidHeaderClaim       = errors.New("invalid token header claim")
 	ErrUnsupportedHashAlgorithm = errors.New("unsupported hash algorithm")
 
-	// validSigningMethods defines the allowed symmetrical HMAC-SHA signing methods.
-	validSigningMethods = []string{"HS256", "HS384", "HS512"}
+	// validSigningMethods defines the allowed signing methods.
+	// Draft-02 allows both symmetric (HMAC) and asymmetric (RSA, ECDSA, EdDSA) methods.
+	validSigningMethods = []string{
+		"HS256", "HS384", "HS512",
+		"RS256", "RS384", "RS512",
+		"ES256", "ES384", "ES512",
+		"EdDSA",
+		"PS256", "PS384", "PS512",
+	}
 
 	// Ensure Claims implements WebhookClaims
 	_ Claims = (*WebhookClaims)(nil)
@@ -217,6 +224,11 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 				sendError(w, http.StatusBadRequest, "failed to validate request body")
 				return
 			}
+		} else if wh.Hash != nil {
+			// Draft-02 Section 11: If the request body is empty, the webhook claim MUST NOT contain a hash field.
+			logger.Error("webhook claim contains hash but request body is empty")
+			sendError(w, http.StatusBadRequest, "hash claim not allowed for empty body")
+			return
 		}
 
 		// Pass the valid token to the handler function
@@ -284,8 +296,6 @@ func ParseWithClaimsContext(ctx context.Context, tokenStr string, claims Claims,
 }
 
 // SecureWebhookToken is a structure for secure webhook tokens.
-// Currently, it implements symmetrical signatures based on HMAC-SHA for example purposes only.
-// If the Internet-Draft is accepted, other methods will be implemented in the future.
 type SecureWebhookToken struct {
 	token *jwt.Token
 }
@@ -375,7 +385,7 @@ func (swt *SecureWebhookToken) String() string {
 type Webhook struct {
 	Event      string `json:"event"` // Event name. Should have the form EVENT_NAME.ACTIVITY (e.g., user.created or pull_request.merged)
 	Hash       *Hash  `json:"hash,omitempty"`
-	RetryCount uint   `json:"retry_count"`
+	RetryCount uint   `json:"retry_count,omitempty"`
 }
 
 type Hash string
@@ -443,7 +453,7 @@ func (wc *WebhookClaims) GetID() (string, error) {
 	return wc.ID, nil
 }
 
-// the `webhook` (SWT) claim. See https://www.ietf.org/archive/id/draft-knauer-secure-webhook-token-01.html#name-json-web-token-claims-regis
+// the `webhook` (SWT) claim. See https://www.ietf.org/archive/id/draft-knauer-secure-webhook-token-02.html#name-json-web-token-claims-regis
 func (wc *WebhookClaims) GetWebhook() (Webhook, error) {
 	return wc.Webhook, nil
 }
