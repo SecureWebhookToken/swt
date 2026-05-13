@@ -21,9 +21,7 @@ func main() {
 		ReturnErrorDetails: false, // Don't expose internal errors
 	}
 
-	webhookHandler, _ := swt.NewHandlerFunc(secretKey, handleWebhookWithErrors, opts)
-
-	http.HandleFunc("/webhook", webhookHandler)
+	http.HandleFunc("/webhook", customWebhookHandler(secretKey, opts))
 
 	log.Println("Webhook server with error handling on :8080")
 	if err := http.ListenAndServe(":8080", nil); err != nil {
@@ -77,8 +75,8 @@ func (e *WebhookError) Error() string {
 }
 
 // Custom error handler wrapper
-func customWebhookHandler(secretKey []byte) http.HandlerFunc {
-	baseHandler, _ := swt.NewHandlerFunc(secretKey, handleWebhookWithErrors, nil)
+func customWebhookHandler(secretKey []byte, opts *swt.HandlerOptions) http.HandlerFunc {
+	baseHandler, _ := swt.NewHandlerFunc(secretKey, handleWebhookWithErrors, opts)
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		// Create a custom response writer to capture status
