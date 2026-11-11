@@ -1,7 +1,7 @@
 # Secure Webhook Token (SWT)
 
-![GitHub Tag](https://img.shields.io/github/v/tag/SecureWebhookToken/swt?label=Version)
-![GitHub go.mod Go version](https://img.shields.io/github/go-mod/go-version/SecureWebhookToken/swt?style=flat)
+[![GitHub Tag](https://img.shields.io/github/v/tag/SecureWebhookToken/swt?label=Version)](https://github.com/SecureWebhookToken/swt/tags)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/SecureWebhookToken/swt?style=flat)](go.mod)
 ![Coverage](assets/coverage-badge.svg)
 [![Go Reference](https://pkg.go.dev/badge/github.com/SecureWebhookToken/swt.svg)](https://pkg.go.dev/github.com/SecureWebhookToken/swt)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
