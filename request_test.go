@@ -88,7 +88,6 @@ func TestBuildRequest(t *testing.T) {
 	}
 }
 
-
 func TestBuildRequestWithContext(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -182,4 +181,3 @@ func TestBuildRequestWithAudience(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, []string{"https://example.com/target"}, tok.Audience())
 }
-

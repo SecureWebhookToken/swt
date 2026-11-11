@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -485,10 +486,10 @@ func TestNewHandlerFuncWithPOSTRequest(t *testing.T) {
 			expectedHTTPStatus: http.StatusBadRequest,
 		},
 		{
-			name:               "invalid: hash present but empty body",
-			requestType:        http.MethodPost,
-			hash:               "sha-256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-			data:               []byte{},
+			name:        "invalid: hash present but empty body",
+			requestType: http.MethodPost,
+			hash:        "sha-256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+			data:        []byte{},
 			// This is tricky: if we use swt.New it might not add the hash if data is empty.
 			// But the test manually sets the hash.
 			expectedHTTPStatus: http.StatusBadRequest,
@@ -1274,3 +1275,166 @@ func TestAlgorithmConfusionMitigation(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "expected RSA signing method")
 }
+
+func TestMemoryReplayChecker(t *testing.T) {
+	t.Run("empty jti returns error", func(t *testing.T) {
+		checker := swt.NewMemoryReplayChecker(time.Minute)
+		err := checker.CheckAndRecord(context.Background(), "")
+		assert.Error(t, err)
+	})
+
+	t.Run("accepts unique jti and rejects duplicate", func(t *testing.T) {
+		checker := swt.NewMemoryReplayChecker(time.Minute)
+		ctx := context.Background()
+
+		err := checker.CheckAndRecord(ctx, "jti-1")
+		assert.NoError(t, err)
+
+		err = checker.CheckAndRecord(ctx, "jti-1")
+		assert.ErrorIs(t, err, swt.ErrDuplicateToken)
+
+		err = checker.CheckAndRecord(ctx, "jti-2")
+		assert.NoError(t, err)
+	})
+
+	t.Run("expires entries after ttl", func(t *testing.T) {
+		checker := swt.NewMemoryReplayChecker(30 * time.Millisecond)
+		ctx := context.Background()
+
+		err := checker.CheckAndRecord(ctx, "jti-temp")
+		assert.NoError(t, err)
+
+		err = checker.CheckAndRecord(ctx, "jti-temp")
+		assert.ErrorIs(t, err, swt.ErrDuplicateToken)
+
+		time.Sleep(50 * time.Millisecond)
+
+		err = checker.CheckAndRecord(ctx, "jti-temp")
+		assert.NoError(t, err)
+	})
+
+	t.Run("concurrent access is thread-safe", func(t *testing.T) {
+		checker := swt.NewMemoryReplayChecker(time.Minute)
+		ctx := context.Background()
+		var wg sync.WaitGroup
+
+		for i := 0; i < 50; i++ {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				jti := fmt.Sprintf("concurrent-jti-%d", id)
+				err := checker.CheckAndRecord(ctx, jti)
+				assert.NoError(t, err)
+			}(i)
+		}
+		wg.Wait()
+	})
+}
+
+func TestParseWithLeeway(t *testing.T) {
+	key := []byte("leeway-test-secret-key-32-bytes!")
+
+	t.Run("expired token within leeway succeeds", func(t *testing.T) {
+		claims := swt.NewWebhookClaims("issuer", "event")
+		claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(-5 * time.Second))
+		jwtToken := jwt.NewWithClaims(jwt.SigningMethodHS256, &claims)
+		jwtToken.Header["typ"] = "SWT"
+		signed, err := jwtToken.SignedString(key)
+		assert.NoError(t, err)
+
+		// Without leeway -> fails expired
+		_, err = swt.Parse(signed, key)
+		assert.Error(t, err)
+
+		// With leeway 10s -> succeeds
+		parsed, err := swt.Parse(signed, key, swt.WithLeeway(10*time.Second))
+		assert.NoError(t, err)
+		assert.NotNil(t, parsed)
+	})
+
+	t.Run("future nbf within leeway succeeds", func(t *testing.T) {
+		claims := swt.NewWebhookClaims("issuer", "event")
+		claims.NotBefore = jwt.NewNumericDate(time.Now().Add(5 * time.Second))
+		claims.ExpiresAt = jwt.NewNumericDate(time.Now().Add(5 * time.Minute))
+		jwtToken := jwt.NewWithClaims(jwt.SigningMethodHS256, &claims)
+		jwtToken.Header["typ"] = "SWT"
+		signed, err := jwtToken.SignedString(key)
+		assert.NoError(t, err)
+
+		// Without leeway -> fails not before
+		_, err = swt.Parse(signed, key)
+		assert.Error(t, err)
+
+		// With leeway 10s -> succeeds
+		parsed, err := swt.Parse(signed, key, swt.WithLeeway(10*time.Second))
+		assert.NoError(t, err)
+		assert.NotNil(t, parsed)
+	})
+}
+
+func TestHandlerWithKeyProvider(t *testing.T) {
+	key1 := []byte("secret-key-number-one-32-bytes!!")
+	key2 := []byte("secret-key-number-two-32-bytes!!")
+
+	keyProvider := func(token *jwt.Token) (any, error) {
+		if kid, ok := token.Header["kid"].(string); ok {
+			switch kid {
+			case "key-1":
+				return key1, nil
+			case "key-2":
+				return key2, nil
+			}
+		}
+		return nil, errors.New("unknown key id")
+	}
+
+	claims := swt.NewWebhookClaims("auth-server", "key.rotation")
+	tok, err := swt.NewWithClaims(&claims, swt.WithHeaderClaim("kid", "key-2"))
+	assert.NoError(t, err)
+
+	signedToken, err := tok.SignedString(key2)
+	assert.NoError(t, err)
+
+	var handlerExecuted bool
+	h, err := swt.NewHandlerFunc(nil, func(token *swt.SecureWebhookToken, data []byte) error {
+		handlerExecuted = true
+		return nil
+	}, &swt.HandlerOptions{
+		KeyProvider: keyProvider,
+	})
+	assert.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, "/webhook", nil)
+	req.Header.Set("Authorization", "Bearer "+signedToken)
+	w := httptest.NewRecorder()
+	h(w, req)
+
+	assert.Equal(t, http.StatusNoContent, w.Code)
+	assert.True(t, handlerExecuted)
+}
+
+func TestNewHasher(t *testing.T) {
+	algorithms := []string{
+		swt.SHA256,
+		swt.SHA384,
+		swt.SHA512,
+		swt.SHA3_256,
+		swt.SHA3_384,
+		swt.SHA3_512,
+	}
+
+	for _, alg := range algorithms {
+		t.Run("supported_"+alg, func(t *testing.T) {
+			h, err := swt.NewHasher(alg)
+			assert.NoError(t, err)
+			assert.NotNil(t, h)
+		})
+	}
+
+	t.Run("unsupported algorithm returns error", func(t *testing.T) {
+		h, err := swt.NewHasher("md5")
+		assert.ErrorIs(t, err, swt.ErrUnsupportedHashAlgorithm)
+		assert.Nil(t, h)
+	})
+}
+

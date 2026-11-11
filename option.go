@@ -66,3 +66,18 @@ func WithRetryCount(rc uint) Option {
 		swt.Claims().wc().Webhook.RetryCount = rc
 	}
 }
+
+// WithHeaderClaim sets a header claim on the underlying JWT token (e.g., "kid").
+func WithHeaderClaim(key string, val any) Option {
+	return func(swt *SecureWebhookToken) {
+		if swt.token.Header == nil {
+			swt.token.Header = make(map[string]any)
+		}
+		swt.token.Header[key] = val
+	}
+}
+
+// WithKeyID sets the "kid" (Key ID) JOSE header claim on the token for key rotation and JWKS lookup.
+func WithKeyID(kid string) Option {
+	return WithHeaderClaim("kid", kid)
+}

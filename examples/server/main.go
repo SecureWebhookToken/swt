@@ -35,10 +35,11 @@ func main() {
 
 	// Configure handler options per Draft-03
 	opts := &swt.HandlerOptions{
-		MaxBodySize:        10 * 1024 * 1024, // 10MB
-		ReturnErrorDetails: true,             // Useful for debugging examples
+		MaxBodySize:        10 * 1024 * 1024,                            // 10MB
+		ReturnErrorDetails: true,                                        // Useful for debugging examples
 		ExpectedIssuer:     expectedIssuer,
 		ExpectedAudience:   expectedAudience,
+		ReplayChecker:      swt.NewMemoryReplayChecker(5 * time.Minute), // In-memory replay protection
 	}
 
 	// Create the webhook handler

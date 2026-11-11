@@ -85,9 +85,11 @@ test-verbose: ## Run all tests verbose
 test-short: ## Run tests in short mode
 	@$(GO) test -short ./...
 
-.PHONY: benchmark
+.PHONY: benchmark bench
 benchmark: ## Run benchmark tests
 	@$(GO) test -benchmem -bench=. ./...
+
+bench: benchmark ## Alias for benchmark
 
 .PHONY: vuln
 vuln: ## Run security checks (gosec and govulncheck)

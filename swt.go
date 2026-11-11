@@ -12,10 +12,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -46,6 +48,8 @@ var (
 	ErrInvalidTokenHandler      = errors.New("invalid token handler function")
 	ErrInvalidHeaderClaim       = errors.New("invalid token header claim")
 	ErrUnsupportedHashAlgorithm = errors.New("unsupported hash algorithm")
+	ErrDuplicateToken           = errors.New("duplicate token detected")
+	ErrMissingSecret            = errors.New("missing secret key or KeyProvider")
 
 	// validSigningMethods defines the allowed signing methods.
 	// Draft-03 allows both symmetric (HMAC) and asymmetric (RSA, ECDSA, EdDSA) methods.
@@ -96,8 +100,13 @@ func NewWithClaims(c Claims, opts ...Option) (*SecureWebhookToken, error) {
 	if swt.token.Method.Alg() == "none" {
 		return nil, jwt.NoneSignatureTypeDisallowedError
 	}
+	savedHeader := swt.token.Header
+	method := swt.token.Method
 	// Create the JWT
-	swt.token = jwt.NewWithClaims(swt.token.Method, swt.token.Claims)
+	swt.token = jwt.NewWithClaims(method, swt.token.Claims)
+	for k, v := range savedHeader {
+		swt.token.Header[k] = v
+	}
 	// Set the SWT specific Typ on the JWT Header
 	swt.token.Header["typ"] = jwtHeaderTyp
 
@@ -122,13 +131,63 @@ type ReplayChecker interface {
 	CheckAndRecord(ctx context.Context, jti string) error
 }
 
+// MemoryReplayChecker is an in-memory, thread-safe implementation of ReplayChecker.
+// It tracks seen JWT IDs (jti) with an expiration timestamp and automatically purges expired entries.
+type MemoryReplayChecker struct {
+	mu      sync.Mutex
+	entries map[string]time.Time
+	ttl     time.Duration
+}
+
+// NewMemoryReplayChecker creates a new in-memory ReplayChecker with the specified TTL.
+// If ttl <= 0, defaultExpiration (5 minutes) is used.
+func NewMemoryReplayChecker(ttl time.Duration) *MemoryReplayChecker {
+	if ttl <= 0 {
+		ttl = defaultExpiration
+	}
+	return &MemoryReplayChecker{
+		entries: make(map[string]time.Time),
+		ttl:     ttl,
+	}
+}
+
+// CheckAndRecord checks if a token ID has been seen before and records it if not.
+// Returns ErrDuplicateToken if the token has already been recorded and not expired.
+func (m *MemoryReplayChecker) CheckAndRecord(_ context.Context, jti string) error {
+	if jti == "" {
+		return errors.New("empty jti")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	now := time.Now()
+	// Periodic purge of expired entries
+	if len(m.entries) > 500 {
+		for id, exp := range m.entries {
+			if now.After(exp) {
+				delete(m.entries, id)
+			}
+		}
+	}
+
+	if exp, exists := m.entries[jti]; exists && now.Before(exp) {
+		return fmt.Errorf("%w: %s", ErrDuplicateToken, jti)
+	}
+
+	m.entries[jti] = now.Add(m.ttl)
+	return nil
+}
+
 type HandlerOptions struct {
-	MaxBodySize        int64         // Maximum allowed request body size (default: 32MB)
-	Logger             *slog.Logger  // Custom logger (default: slog.Default())
-	ReturnErrorDetails bool          // Return JSON error details in response body (default: false)
-	ReplayChecker      ReplayChecker // Optional replay attack protection
-	ExpectedIssuer     string        // Optional expected issuer claim (iss)
-	ExpectedAudience   string        // Recommended expected audience claim (aud) per Draft-03 Section 11/12
+	MaxBodySize        int64                               // Maximum allowed request body size (default: 32MB)
+	Logger             *slog.Logger                        // Custom logger (default: slog.Default())
+	ReturnErrorDetails bool                                // Return JSON error details in response body (default: false)
+	ReplayChecker      ReplayChecker                       // Optional replay attack protection
+	ExpectedIssuer     string                              // Optional expected issuer claim (iss)
+	ExpectedAudience   string                              // Recommended expected audience claim (aud) per Draft-03 Section 11/12
+	ClockSkew          time.Duration                       // Clock skew tolerance for time-based claims validation (default: 1 minute per Draft-03)
+	KeyProvider        func(token *jwt.Token) (any, error) // Dynamic key provider for key rotation and JWKS (overrides secret)
 }
 
 // NewHandlerFunc Creates a new http.HandlerFunc which will process an incoming
@@ -145,9 +204,8 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		}
 	}
 
-	maxBodySize := opts.MaxBodySize
-	if maxBodySize <= 0 {
-		maxBodySize = defaultMaxBodySize
+	if len(secret) == 0 && opts.KeyProvider == nil {
+		return nil, ErrMissingSecret
 	}
 
 	logger := opts.Logger
@@ -168,125 +226,13 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
-		var (
-			token *SecureWebhookToken
-			body  []byte
-			err   error
-		)
-
-		if r.Method != http.MethodPost {
-			logger.Warn("method not allowed", "method", r.Method, "path", r.URL.Path)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-
-		authHeader := r.Header.Get("Authorization")
-		if !strings.HasPrefix(authHeader, "Bearer ") {
-			logger.Warn("invalid authorization header scheme", "path", r.URL.Path)
-			sendError(w, http.StatusBadRequest, "invalid authorization header")
-			return
-		}
-
-		tokenStr := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-		if tokenStr == "" {
-			logger.Warn("empty bearer token", "path", r.URL.Path)
-			sendError(w, http.StatusBadRequest, "invalid authorization header")
-			return
-		}
-
-		token, err = Parse(tokenStr, secret)
-		if err != nil {
-			logger.Warn("parse token error", "error", err, "path", r.URL.Path)
-			sendError(w, http.StatusBadRequest, "invalid or expired token")
-			return
-		}
-
-		// Check expected issuer if provided (Draft-03 Section 12)
-		if opts.ExpectedIssuer != "" && token.Issuer() != opts.ExpectedIssuer {
-			logger.Warn("issuer mismatch", "got", token.Issuer(), "expected", opts.ExpectedIssuer, "path", r.URL.Path)
-			sendError(w, http.StatusForbidden, "invalid issuer")
-			return
-		}
-
-		// Check expected audience if provided (Draft-03 Section 11/12)
-		if opts.ExpectedAudience != "" {
-			auds := token.Audience()
-			matched := false
-			for _, aud := range auds {
-				if aud == opts.ExpectedAudience {
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				logger.Warn("audience mismatch", "expected", opts.ExpectedAudience, "got", auds, "path", r.URL.Path)
-				sendError(w, http.StatusForbidden, "invalid audience")
-				return
-			}
-		}
-
-		// Check for replay attacks if replay checker is provided
-		if opts.ReplayChecker != nil {
-			jti, _ := token.Claims().GetID()
-			if jti == "" {
-				logger.Warn("missing jti claim with replay protection enabled", "path", r.URL.Path)
-				sendError(w, http.StatusBadRequest, "missing jti claim")
-				return
-			}
-			if err = opts.ReplayChecker.CheckAndRecord(r.Context(), jti); err != nil {
-				logger.Warn("replay attack detected", "jti", jti, "error", err)
-				sendError(w, http.StatusBadRequest, "duplicate token detected")
-				return
-			}
-		}
-
-		if r.ContentLength == -1 {
-			logger.Error("unknown content length", "path", r.URL.Path)
-			sendError(w, http.StatusBadRequest, "unknown content length")
-			return
-		}
-
-		if r.ContentLength > maxBodySize {
-			logger.Error("max request size reached", "content_length", r.ContentLength, "max_size", maxBodySize, "path", r.URL.Path)
-			sendError(w, http.StatusBadRequest, "max request size reached")
-			return
-		}
-
-		wh, _ := token.Claims().GetWebhook()
-
-		// Limit the request body to a given size to prevent wasting server resources by malicious clients
-		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodySize))
-
-		var maxBytesError *http.MaxBytesError
-		if errors.As(err, &maxBytesError) {
-			logger.Error("max request size reached", "error", err)
-			sendError(w, http.StatusBadRequest, "max request size reached")
-			return
-		}
-
-		if err != nil {
-			logger.Error("failed to read request body", "error", err)
-			sendError(w, http.StatusBadRequest, "failed to read request body")
-			return
-		}
-
-		if len(body) > 0 {
-			err = validateBody(&wh, body)
-			if err != nil {
-				logger.Error("failed to validate request body", "error", err)
-				sendError(w, http.StatusBadRequest, "failed to validate request body")
-				return
-			}
-		} else if wh.Hash != nil {
-			// Draft-03 Section 11: If the request body is empty, the webhook claim MUST NOT contain a hash field.
-			logger.Error("webhook claim contains hash but request body is empty")
-			sendError(w, http.StatusBadRequest, "hash claim not allowed for empty body")
+		token, body, ok := validateWebhookRequest(w, r, secret, opts, logger, sendError)
+		if !ok {
 			return
 		}
 
 		// Pass the valid token to the handler function
-		err = handleFn(token, body)
-		if err != nil {
+		if err := handleFn(token, body); err != nil {
 			logger.Error("handleFn error!", "error", err, "jti", token.ID())
 			sendError(w, http.StatusBadRequest, err.Error())
 			return
@@ -295,13 +241,186 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 	}, nil
 }
 
+// validateWebhookRequest performs common HTTP request validation, JWT token extraction,
+// signature verification, claim checks, and streaming body hash verification.
+func validateWebhookRequest(
+	w http.ResponseWriter,
+	r *http.Request,
+	secret []byte,
+	opts *HandlerOptions,
+	logger *slog.Logger,
+	sendError func(http.ResponseWriter, int, string),
+) (*SecureWebhookToken, []byte, bool) {
+	if r.Method != http.MethodPost {
+		logger.Warn("method not allowed", "method", r.Method, "path", r.URL.Path)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return nil, nil, false
+	}
+
+	authHeader := r.Header.Get("Authorization")
+	if !strings.HasPrefix(authHeader, "Bearer ") {
+		logger.Warn("invalid authorization header scheme", "path", r.URL.Path)
+		sendError(w, http.StatusBadRequest, "invalid authorization header")
+		return nil, nil, false
+	}
+
+	tokenStr := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+	if tokenStr == "" {
+		logger.Warn("empty bearer token", "path", r.URL.Path)
+		sendError(w, http.StatusBadRequest, "invalid authorization header")
+		return nil, nil, false
+	}
+
+	var key any = secret
+	if opts.KeyProvider != nil {
+		key = jwt.Keyfunc(opts.KeyProvider)
+	}
+
+	clockSkew := opts.ClockSkew
+	if clockSkew == 0 {
+		clockSkew = time.Minute
+	}
+
+	token, err := Parse(tokenStr, key, WithLeeway(clockSkew))
+	if err != nil {
+		logger.Warn("parse token error", "error", err, "path", r.URL.Path)
+		sendError(w, http.StatusBadRequest, "invalid or expired token")
+		return nil, nil, false
+	}
+
+	// Check expected issuer if provided (Draft-03 Section 12)
+	if opts.ExpectedIssuer != "" && token.Issuer() != opts.ExpectedIssuer {
+		logger.Warn("issuer mismatch", "got", token.Issuer(), "expected", opts.ExpectedIssuer, "path", r.URL.Path)
+		sendError(w, http.StatusForbidden, "invalid issuer")
+		return nil, nil, false
+	}
+
+	// Check expected audience if provided (Draft-03 Section 11/12)
+	if opts.ExpectedAudience != "" {
+		auds := token.Audience()
+		matched := false
+		for _, aud := range auds {
+			if aud == opts.ExpectedAudience {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			logger.Warn("audience mismatch", "expected", opts.ExpectedAudience, "got", auds, "path", r.URL.Path)
+			sendError(w, http.StatusForbidden, "invalid audience")
+			return nil, nil, false
+		}
+	}
+
+	// Check for replay attacks if replay checker is provided
+	if opts.ReplayChecker != nil {
+		jti, _ := token.Claims().GetID()
+		if jti == "" {
+			logger.Warn("missing jti claim with replay protection enabled", "path", r.URL.Path)
+			sendError(w, http.StatusBadRequest, "missing jti claim")
+			return nil, nil, false
+		}
+		if err = opts.ReplayChecker.CheckAndRecord(r.Context(), jti); err != nil {
+			logger.Warn("replay attack detected", "jti", jti, "error", err)
+			sendError(w, http.StatusBadRequest, "duplicate token detected")
+			return nil, nil, false
+		}
+	}
+
+	if r.ContentLength == -1 {
+		logger.Error("unknown content length", "path", r.URL.Path)
+		sendError(w, http.StatusBadRequest, "unknown content length")
+		return nil, nil, false
+	}
+
+	maxBodySize := opts.MaxBodySize
+	if maxBodySize <= 0 {
+		maxBodySize = defaultMaxBodySize
+	}
+
+	if r.ContentLength > maxBodySize {
+		logger.Error("max request size reached", "content_length", r.ContentLength, "max_size", maxBodySize, "path", r.URL.Path)
+		sendError(w, http.StatusBadRequest, "max request size reached")
+		return nil, nil, false
+	}
+
+	wh, _ := token.Claims().GetWebhook()
+
+	// Stream body into hasher if hash claim is present for single-pass verification
+	var hasher hash.Hash
+	if wh.Hash != nil {
+		var errHash error
+		hasher, errHash = NewHasher(wh.Hash.Algorithm())
+		if errHash != nil {
+			logger.Error("unsupported hash algorithm in token", "error", errHash, "path", r.URL.Path)
+			sendError(w, http.StatusBadRequest, "unsupported hash algorithm")
+			return nil, nil, false
+		}
+	}
+
+	var reader io.Reader = http.MaxBytesReader(w, r.Body, maxBodySize)
+	if hasher != nil {
+		reader = io.TeeReader(reader, hasher)
+	}
+	body, err := io.ReadAll(reader)
+
+	var maxBytesError *http.MaxBytesError
+	if errors.As(err, &maxBytesError) {
+		logger.Error("max request size reached", "error", err)
+		sendError(w, http.StatusBadRequest, "max request size reached")
+		return nil, nil, false
+	}
+
+	if err != nil {
+		logger.Error("failed to read request body", "error", err)
+		sendError(w, http.StatusBadRequest, "failed to read request body")
+		return nil, nil, false
+	}
+
+	if len(body) > 0 {
+		if wh.Hash == nil {
+			logger.Error("webhook claim missing hash for non-empty body")
+			sendError(w, http.StatusBadRequest, "failed to validate request body")
+			return nil, nil, false
+		}
+		computedSum := fmt.Sprintf("%x", hasher.Sum(nil))
+		if subtle.ConstantTimeCompare([]byte(computedSum), []byte(wh.Hash.Sum())) != 1 {
+			logger.Error("failed to validate request body: hash mismatch")
+			sendError(w, http.StatusBadRequest, "failed to validate request body")
+			return nil, nil, false
+		}
+	} else if wh.Hash != nil {
+		// Draft-03 Section 11: If the request body is empty, the webhook claim MUST NOT contain a hash field.
+		logger.Error("webhook claim contains hash but request body is empty")
+		sendError(w, http.StatusBadRequest, "hash claim not allowed for empty body")
+		return nil, nil, false
+	}
+
+	return token, body, true
+}
+
+type parseConfig struct {
+	leeway time.Duration
+}
+
+// ParseOption configures token parsing behavior.
+type ParseOption func(*parseConfig)
+
+// WithLeeway sets the clock skew leeway tolerance for time-based claims (exp, nbf, iat).
+// Draft-03 Section 11 recommends allowing a small clock skew (e.g. 60 seconds).
+func WithLeeway(leeway time.Duration) ParseOption {
+	return func(c *parseConfig) {
+		c.leeway = leeway
+	}
+}
+
 // Parse parses a given token string, verifies it and returns a SecureWebhookToken if successful.
-func Parse(tokenStr string, key any) (*SecureWebhookToken, error) {
-	return ParseWithClaims(tokenStr, &WebhookClaims{}, key)
+func Parse(tokenStr string, key any, opts ...ParseOption) (*SecureWebhookToken, error) {
+	return ParseWithClaims(tokenStr, &WebhookClaims{}, key, opts...)
 }
 
 // ParseWithClaims parses a given token string and given claims, verifies it and returns a SecureWebhookToken if successful.
-func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookToken, error) {
+func ParseWithClaims(tokenStr string, claims Claims, key any, opts ...ParseOption) (*SecureWebhookToken, error) {
 	var (
 		swt = &SecureWebhookToken{}
 		err error
@@ -309,6 +428,13 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 
 	if claims == nil {
 		return nil, jwt.ErrTokenInvalidClaims
+	}
+
+	cfg := &parseConfig{}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(cfg)
+		}
 	}
 
 	keyFunc := func(token *jwt.Token) (any, error) {
@@ -344,13 +470,20 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 		}
 	}
 
+	jwtParserOpts := []jwt.ParserOption{
+		jwt.WithValidMethods(validSigningMethods),
+		jwt.WithExpirationRequired(),
+		jwt.WithIssuedAt(),
+	}
+	if cfg.leeway > 0 {
+		jwtParserOpts = append(jwtParserOpts, jwt.WithLeeway(cfg.leeway))
+	}
+
 	if swt.token, err = jwt.ParseWithClaims(
 		tokenStr,
 		claims,
 		keyFunc,
-		jwt.WithValidMethods(validSigningMethods),
-		jwt.WithExpirationRequired(),
-		jwt.WithIssuedAt(),
+		jwtParserOpts...,
 	); err != nil {
 		return nil, err
 	}
@@ -364,19 +497,19 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 
 // ParseWithContext parses a given token string with context support, verifies it and returns a SecureWebhookToken if successful.
 // The context can be used for cancellation and timeout control.
-func ParseWithContext(ctx context.Context, tokenStr string, key any) (*SecureWebhookToken, error) {
-	return ParseWithClaimsContext(ctx, tokenStr, &WebhookClaims{}, key)
+func ParseWithContext(ctx context.Context, tokenStr string, key any, opts ...ParseOption) (*SecureWebhookToken, error) {
+	return ParseWithClaimsContext(ctx, tokenStr, &WebhookClaims{}, key, opts...)
 }
 
 // ParseWithClaimsContext parses a given token string and given claims with context support, verifies it and returns a SecureWebhookToken if successful.
 // The context can be used for cancellation and timeout control.
-func ParseWithClaimsContext(ctx context.Context, tokenStr string, claims Claims, key any) (*SecureWebhookToken, error) {
+func ParseWithClaimsContext(ctx context.Context, tokenStr string, claims Claims, key any, opts ...ParseOption) (*SecureWebhookToken, error) {
 	// Check context before doing any work
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
-	return ParseWithClaims(tokenStr, claims, key)
+	return ParseWithClaims(tokenStr, claims, key, opts...)
 }
 
 // SecureWebhookToken is a structure for secure webhook tokens.
@@ -650,52 +783,38 @@ func (wc *WebhookClaims) wc() *WebhookClaims {
 	return wc
 }
 
-// HashSum computes the hash sum for a given hashAlg and the body to be sent via http.MethodPost request.
-func HashSum(hashAlg string, body []byte) (string, error) {
-	var hash string
-
+// NewHasher returns a new hash.Hash instance for the supported hash algorithm name.
+func NewHasher(hashAlg string) (hash.Hash, error) {
 	if hashAlg == "" {
 		hashAlg = defaultHashAlgorithm
 	}
 
 	switch strings.ToLower(hashAlg) {
 	case SHA256:
-		hash = fmt.Sprintf("%x", sha256.Sum256(body))
+		return sha256.New(), nil
 	case SHA384:
-		hash = fmt.Sprintf("%x", sha512.Sum384(body))
+		return sha512.New384(), nil
 	case SHA512:
-		hash = fmt.Sprintf("%x", sha512.Sum512(body))
+		return sha512.New(), nil
 	case SHA3_256:
-		hash = fmt.Sprintf("%x", sha3.Sum256(body))
+		return sha3.New256(), nil
 	case SHA3_384:
-		hash = fmt.Sprintf("%x", sha3.Sum384(body))
+		return sha3.New384(), nil
 	case SHA3_512:
-		hash = fmt.Sprintf("%x", sha3.Sum512(body))
+		return sha3.New512(), nil
 	default:
-		return "", fmt.Errorf("%w: %s", ErrUnsupportedHashAlgorithm, hashAlg)
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedHashAlgorithm, hashAlg)
 	}
-
-	return hash, nil
 }
 
-// validateBody validates the given body against the used hash function and signature.
-func validateBody(wh *Webhook, body []byte) error {
-	if wh == nil {
-		return fmt.Errorf("%w: webhook cannot be nil", jwt.ErrTokenRequiredClaimMissing)
-	}
-	if wh.Hash == nil {
-		return fmt.Errorf("%w: webhook.hash cannot be nil", jwt.ErrTokenRequiredClaimMissing)
-	}
-
-	hs, err := HashSum(wh.Hash.Algorithm(), body)
+// HashSum computes the hash sum for a given hashAlg and the body to be sent via http.MethodPost request.
+func HashSum(hashAlg string, body []byte) (string, error) {
+	h, err := NewHasher(hashAlg)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if subtle.ConstantTimeCompare([]byte(hs), []byte(wh.Hash.Sum())) != 1 {
-		return ErrInvalidData
-	}
-
-	return nil
+	_, _ = h.Write(body)
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 // newRegClaims creates jwt.RegisteredClaims with sensible defaults and the required issuer (iss) claim.
