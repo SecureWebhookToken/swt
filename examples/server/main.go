@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/SecureWebhookToken/swt"
 )
@@ -69,7 +71,15 @@ func main() {
 	slog.Info("Secure Webhook Server started", "port", port, "issuer", expectedIssuer)
 	
 	serverAddr := ":" + port
-	if err := http.ListenAndServe(serverAddr, nil); err != nil {
+	server := &http.Server{
+		Addr:              serverAddr,
+		Handler:           nil,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("Server failed", "error", err)
 		os.Exit(1)
 	}

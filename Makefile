@@ -1,24 +1,29 @@
 # For more details regarding Makefiles see: https://makefiletutorial.com
 
-# Variables
-VERSION_FILE = VERSION
-VERSION := $(shell cat $(VERSION_FILE))
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+.DELETE_ON_ERROR:
+MAKEFLAGS += --warn-undefined-variables
+
+# Configuration
+GO ?= go
+PKG ?= .
+TEST_FLAGS ?= -race
+VERSION_FILE ?= VERSION
+VERSION := $(shell cat $(VERSION_FILE) 2>/dev/null || echo "0.0.0")
 MAJOR := $(word 1,$(subst ., ,$(VERSION)))
 MINOR := $(word 2,$(subst ., ,$(VERSION)))
 PATCH := $(word 3,$(subst ., ,$(VERSION)))
-TOTAL_COVERAGE := $(shell go test -cover | grep -Eo "coverage:\s*\d+\.\d+%" | grep -Eo "\d+\.\d+%")
-COVERAGE_BADGE_URL := $(shell echo 'https://img.shields.io/badge/Coverage-_PERCENTAGE_-brightgreen\?style=flat' | sed -e "s/_PERCENTAGE_/$(TOTAL_COVERAGE)25/g")
 
-# Misc
-.DEFAULT_GOAL = help
+.DEFAULT_GOAL := help
 
 ## —— 🎵 🐳 The Secure Webhook Token Makefile 🐳 🎵 ————————————————————————————————————————————————————————————
-.PHONY = help
+.PHONY: help
 help: ## Outputs this help screen
 	@grep -E '(^[a-zA-Z0-9_-]+:.*?##.*$$)|(^##)' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}{printf "\033[32m%-30s\033[0m %s\n", $$1, $$2}' | sed -e 's/\[32m##/[33m/'
 
 ## —— Semantic Versioning 🐳 ———————————————————————————————————————————————————————————————————————————————————
-.PHONY: major
+.PHONY: major _major
 major: _major _git_commit_and_tag ## Increase the major version
 
 _major:
@@ -28,7 +33,7 @@ _major:
 	@echo $(NEW_VERSION) > $(VERSION_FILE)
 	@echo "Updated version to: $(NEW_VERSION)"
 
-.PHONY: minor
+.PHONY: minor _minor
 minor: _minor _git_commit_and_tag ## Increase the minor version
 
 _minor:
@@ -38,7 +43,7 @@ _minor:
 	@echo $(NEW_VERSION) > $(VERSION_FILE)
 	@echo "Updated version to: $(NEW_VERSION)"
 
-.PHONY: patch
+.PHONY: patch _patch
 patch: _patch _git_commit_and_tag ## Increase the patch version
 
 _patch:
@@ -48,19 +53,20 @@ _patch:
 	@echo $(NEW_VERSION) > $(VERSION_FILE)
 	@echo "Updated version to: $(NEW_VERSION)"
 
+.PHONY: _git_commit_and_tag
 _git_commit_and_tag:
-	@git add VERSION
+	@git add $(VERSION_FILE)
 	@git commit --amend -C HEAD
 	@git tag v$(NEW_VERSION)
-	@echo In order to update tags run: git push origin v$(NEW_VERSION)
+	@echo "In order to update tags run: git push origin v$(NEW_VERSION)"
 
 .PHONY: show-version
 show-version: ## Show current version
-	@echo Current version: $(VERSION)
+	@echo "Current version: $(VERSION)"
 
-## —— Go command 🧙 ————————————————————————————————————————————————————————————————————————————————————————————
+## —— Quality & Security 🧙 ———————————————————————————————————————————————————————————————————————————————————
 .PHONY: lint
-lint: ## Lint project
+lint: ## Lint project with golangci-lint
 	@golangci-lint run
 
 .PHONY: fix-imports
@@ -68,45 +74,64 @@ fix-imports: ## Fix all imports with goimports
 	@goimports -w *.go
 
 .PHONY: test
-test: ## Run tests
-	@go test ./...
+test: ## Run unit tests with race detection
+	@$(GO) test $(TEST_FLAGS) ./...
 
 .PHONY: test-verbose
 test-verbose: ## Run all tests verbose
-	@go test -v ./...
+	@$(GO) test -v $(TEST_FLAGS) ./...
+
+.PHONY: test-short
+test-short: ## Run tests in short mode
+	@$(GO) test -short ./...
 
 .PHONY: benchmark
 benchmark: ## Run benchmark tests
-	@go test -cpu 1,2,4,8,12 -benchmem -bench . benchmark_test.go
+	@$(GO) test -benchmem -bench=. ./...
+
+.PHONY: vuln
+vuln: ## Run security checks (gosec and govulncheck)
+	@gosec ./...
+	@govulncheck ./...
+
+.PHONY: check
+check: lint test vuln ## Run all verification checks (lint, test, vuln)
 
 .PHONY: update
-update: update-internal lint test coverage ## Update all dependencies
+update: update-internal lint test coverage ## Update all dependencies and verify
 
 .PHONY: update-internal
 update-internal:
-	@go get -u all
-	@go mod tidy
+	@$(GO) get -u all
+	@$(GO) mod tidy
 
 ## —— Code Coverage 🎵 —————————————————————————————————————————————————————————————————————————————————————————
 .PHONY: coverage
-coverage: show-total-coverage download-coverage-badge ## Show total code coverage and create a coverage badge within the assets folder
+coverage: generate-coverage show-total-coverage download-coverage-badge ## Run tests, generate coverage profile and update badge
 
 .PHONY: generate-coverage
 generate-coverage: ## Generate coverage profile (coverage.out)
-	@go test -cover -coverprofile coverage.out .
-
-.PHONY: download-coverage-badge
-download-coverage-badge: ## Download the coverage badge and save it as (assets/coverage-badge.svg)
-	@curl -s -o assets/coverage-badge.svg $(COVERAGE_BADGE_URL)
+	@$(GO) test -cover -coverprofile=coverage.out $(PKG)
 
 .PHONY: show-total-coverage
-show-total-coverage:  ## Show total code coverage
-	@echo Total-Coverage: $(TOTAL_COVERAGE)
+show-total-coverage: generate-coverage ## Show total code coverage percentage
+	@$(eval TOTAL_COV := $(shell $(GO) tool cover -func=coverage.out | grep "total:" | awk '{print $$3}'))
+	@echo "Total Coverage: $(TOTAL_COV)"
+
+.PHONY: download-coverage-badge
+download-coverage-badge: generate-coverage ## Download the coverage badge and save it as assets/coverage-badge.svg
+	@$(eval TOTAL_COV := $(shell $(GO) tool cover -func=coverage.out | grep "total:" | awk '{print $$3}'))
+	@mkdir -p assets
+	@curl -s -o assets/coverage-badge.svg "https://img.shields.io/badge/Coverage-$(subst %,%25,$(TOTAL_COV))-brightgreen?style=flat"
 
 .PHONY: show-coverage-html
 show-coverage-html: generate-coverage ## Visualize code coverage in browser
-	@go tool cover -html coverage.out
+	@$(GO) tool cover -html=coverage.out
 
 .PHONY: gocovsh
 gocovsh: generate-coverage ## Show current code coverage with gocovsh
-	@gocovsh
+	@gocovsh coverage.out
+
+.PHONY: clean
+clean: ## Remove generated test and coverage artifacts
+	@rm -f coverage.out

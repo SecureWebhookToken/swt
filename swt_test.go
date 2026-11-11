@@ -3,10 +3,13 @@ package swt_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -1118,4 +1121,97 @@ func TestNewHandlerFuncAdvancedScenarios(t *testing.T) {
 
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 	})
+
+	t.Run("Empty or malformed Bearer token", func(t *testing.T) {
+		handleFn := func(token *swt.SecureWebhookToken, data []byte) error {
+			return nil
+		}
+
+		handler, err := swt.NewHandlerFunc(secretKey, handleFn, nil)
+		assert.NoError(t, err)
+
+		// Test empty token after Bearer
+		req1 := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req1.Header.Set("Authorization", "Bearer ")
+		w1 := httptest.NewRecorder()
+		handler(w1, req1)
+		assert.Equal(t, http.StatusBadRequest, w1.Code)
+
+		// Test whitespace only token
+		req2 := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req2.Header.Set("Authorization", "Bearer    ")
+		w2 := httptest.NewRecorder()
+		handler(w2, req2)
+		assert.Equal(t, http.StatusBadRequest, w2.Code)
+
+		// Test Bearer without space
+		req3 := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req3.Header.Set("Authorization", "BearerXYZ")
+		w3 := httptest.NewRecorder()
+		handler(w3, req3)
+		assert.Equal(t, http.StatusBadRequest, w3.Code)
+	})
+
+	t.Run("Concurrent handler invocations safety", func(t *testing.T) {
+		const numRequests = 25
+		var wg sync.WaitGroup
+		wg.Add(numRequests)
+
+		handler, err := swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken, data []byte) error {
+			time.Sleep(5 * time.Millisecond)
+			wh := token.Webhook()
+			if string(data) != wh.Event {
+				return fmt.Errorf("payload mismatch: got %s want %s", string(data), wh.Event)
+			}
+			return nil
+		}, nil)
+		assert.NoError(t, err)
+
+		for i := 0; i < numRequests; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				eventName := fmt.Sprintf("event-%d", idx)
+				payload := []byte(eventName)
+				h, _ := swt.NewHash("sha-256", payload)
+				tok, _ := swt.New(issuer, eventName, h)
+				tokStr, _ := tok.SignedString(secretKey)
+
+				req := httptest.NewRequest(http.MethodPost, "http://example.com", bytes.NewReader(payload))
+				req.Header.Set("Authorization", "Bearer "+tokStr)
+				w := httptest.NewRecorder()
+				handler(w, req)
+
+				assert.Equal(t, http.StatusNoContent, w.Code)
+			}(i)
+		}
+		wg.Wait()
+	})
+}
+
+func TestAlgorithmConfusionMitigation(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	assert.NoError(t, err)
+
+	// 1. Create a token signed with RS256
+	claims := swt.NewWebhookClaims(issuer, "rsa.event")
+	rsaToken, err := swt.NewWithClaims(&claims, swt.WithSigningMethod(jwt.SigningMethodRS256))
+	assert.NoError(t, err)
+	rsaTokenStr, err := rsaToken.SignedString(rsaKey)
+	assert.NoError(t, err)
+
+	// Attempt to parse RS256 token using a symmetric []byte key -> MUST FAIL
+	_, err = swt.Parse(rsaTokenStr, secretKey)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "expected HMAC signing method")
+
+	// 2. Create a token signed with HS256
+	hmacToken, err := swt.New(issuer, "hmac.event", nil)
+	assert.NoError(t, err)
+	hmacTokenStr, err := hmacToken.SignedString(secretKey)
+	assert.NoError(t, err)
+
+	// Attempt to parse HS256 token using an RSA public key -> MUST FAIL
+	_, err = swt.ParseWithClaims(hmacTokenStr, &swt.WebhookClaims{}, &rsaKey.PublicKey)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "expected RSA signing method")
 }

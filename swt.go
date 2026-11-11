@@ -2,9 +2,13 @@ package swt
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/sha3"
 	"crypto/sha512"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -129,12 +133,6 @@ type HandlerOptions struct {
 // webhook request and pass the token, if valid, to the given handleFn.
 // Returns an error if handleFn is nil.
 func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data []byte) error, opts *HandlerOptions) (http.HandlerFunc, error) {
-	var (
-		token *SecureWebhookToken
-		body  []byte
-		err   error
-	)
-
 	if handleFn == nil {
 		return nil, ErrInvalidTokenHandler
 	}
@@ -145,6 +143,11 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		}
 	}
 
+	maxBodySize := opts.MaxBodySize
+	if maxBodySize <= 0 {
+		maxBodySize = defaultMaxBodySize
+	}
+
 	logger := opts.Logger
 	if logger == nil {
 		logger = slog.Default()
@@ -153,32 +156,45 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 
 	// Helper for sending error responses
 	sendError := func(w http.ResponseWriter, status int, message string) {
-		w.WriteHeader(status)
 		if opts.ReturnErrorDetails {
 			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+			return
 		}
+		w.WriteHeader(status)
 	}
 
 	return func(w http.ResponseWriter, r *http.Request) {
+		var (
+			token *SecureWebhookToken
+			body  []byte
+			err   error
+		)
+
 		if r.Method != http.MethodPost {
-			logger.Warn(fmt.Sprintf("method not allowed: %s", r.Method), "request", r)
+			logger.Warn("method not allowed", "method", r.Method, "path", r.URL.Path)
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
 
 		authHeader := r.Header.Get("Authorization")
-		res := strings.Split(authHeader, "Bearer ")
-		if len(res) != 2 {
-			logger.Warn(fmt.Sprintf("invalid authorization header: %s", authHeader), "request", r)
+		if !strings.HasPrefix(authHeader, "Bearer ") {
+			logger.Warn("invalid authorization header scheme", "path", r.URL.Path)
 			sendError(w, http.StatusBadRequest, "invalid authorization header")
 			return
 		}
 
-		tokenStr := strings.TrimSpace(res[1])
+		tokenStr := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		if tokenStr == "" {
+			logger.Warn("empty bearer token", "path", r.URL.Path)
+			sendError(w, http.StatusBadRequest, "invalid authorization header")
+			return
+		}
+
 		token, err = Parse(tokenStr, secret)
 		if err != nil {
-			logger.Warn(fmt.Sprintf("parse token error: %v", err), "request", r)
+			logger.Warn("parse token error", "error", err, "path", r.URL.Path)
 			sendError(w, http.StatusBadRequest, "invalid or expired token")
 			return
 		}
@@ -186,6 +202,11 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		// Check for replay attacks if replay checker is provided
 		if opts.ReplayChecker != nil {
 			jti, _ := token.Claims().GetID()
+			if jti == "" {
+				logger.Warn("missing jti claim with replay protection enabled", "path", r.URL.Path)
+				sendError(w, http.StatusBadRequest, "missing jti claim")
+				return
+			}
 			if err = opts.ReplayChecker.CheckAndRecord(r.Context(), jti); err != nil {
 				logger.Warn("replay attack detected", "jti", jti, "error", err)
 				sendError(w, http.StatusBadRequest, "duplicate token detected")
@@ -194,15 +215,21 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		}
 
 		if r.ContentLength == -1 {
-			logger.Error("unknown content length", "request", r)
+			logger.Error("unknown content length", "path", r.URL.Path)
 			sendError(w, http.StatusBadRequest, "unknown content length")
+			return
+		}
+
+		if r.ContentLength > maxBodySize {
+			logger.Error("max request size reached", "content_length", r.ContentLength, "max_size", maxBodySize, "path", r.URL.Path)
+			sendError(w, http.StatusBadRequest, "max request size reached")
 			return
 		}
 
 		wh, _ := token.Claims().GetWebhook()
 
 		// Limit the request body to a given size to prevent wasting server resources by malicious clients
-		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, opts.MaxBodySize))
+		body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodySize))
 
 		var maxBytesError *http.MaxBytesError
 		if errors.As(err, &maxBytesError) {
@@ -234,7 +261,7 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 		// Pass the valid token to the handler function
 		err = handleFn(token, body)
 		if err != nil {
-			logger.Error("handleFn error!", "error", err, "token", token.String())
+			logger.Error("handleFn error!", "error", err, "jti", token.ID())
 			sendError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -258,12 +285,43 @@ func ParseWithClaims(tokenStr string, claims Claims, key any) (*SecureWebhookTok
 		return nil, jwt.ErrTokenInvalidClaims
 	}
 
+	keyFunc := func(token *jwt.Token) (any, error) {
+		if kf, ok := key.(jwt.Keyfunc); ok {
+			return kf(token)
+		}
+		// Prevent algorithm confusion attacks: verify that token signing method matches key type.
+		switch k := key.(type) {
+		case []byte:
+			if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+				return nil, fmt.Errorf("%w: expected HMAC signing method for shared secret key, got %v", jwt.ErrTokenUnverifiable, token.Header["alg"])
+			}
+			return k, nil
+		case *rsa.PublicKey:
+			switch token.Method.(type) {
+			case *jwt.SigningMethodRSA, *jwt.SigningMethodRSAPSS:
+				return k, nil
+			default:
+				return nil, fmt.Errorf("%w: expected RSA signing method for RSA public key, got %v", jwt.ErrTokenUnverifiable, token.Header["alg"])
+			}
+		case *ecdsa.PublicKey:
+			if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
+				return nil, fmt.Errorf("%w: expected ECDSA signing method for ECDSA public key, got %v", jwt.ErrTokenUnverifiable, token.Header["alg"])
+			}
+			return k, nil
+		case ed25519.PublicKey:
+			if _, ok := token.Method.(*jwt.SigningMethodEd25519); !ok {
+				return nil, fmt.Errorf("%w: expected EdDSA signing method for Ed25519 public key, got %v", jwt.ErrTokenUnverifiable, token.Header["alg"])
+			}
+			return k, nil
+		default:
+			return key, nil
+		}
+	}
+
 	if swt.token, err = jwt.ParseWithClaims(
 		tokenStr,
 		claims,
-		func(token *jwt.Token) (any, error) {
-			return key, nil
-		},
+		keyFunc,
 		jwt.WithValidMethods(validSigningMethods),
 		jwt.WithExpirationRequired(),
 		jwt.WithIssuedAt(),
@@ -302,7 +360,7 @@ type SecureWebhookToken struct {
 
 // Algorithm returns the used SigningMethod algorithm.
 func (swt *SecureWebhookToken) Algorithm() string {
-	if swt.token == nil {
+	if swt == nil || swt.token == nil || swt.token.Method == nil {
 		panic(ErrInvalidToken)
 	}
 	return swt.token.Method.Alg()
@@ -311,25 +369,62 @@ func (swt *SecureWebhookToken) Algorithm() string {
 // Claims return all token Claims.
 // If no custom WebhookClaims have been set with NewWithClaims(), then the underlying type will be *WebhookClaims.
 func (swt *SecureWebhookToken) Claims() Claims {
-	if swt.token == nil {
+	if swt == nil || swt.token == nil {
 		panic(ErrInvalidToken)
 	}
-	return swt.token.Claims.(Claims)
+	c, _ := swt.token.Claims.(Claims)
+	return c
 }
 
 // ID convenient method for accessing the ID of the SecureWebhookToken.
 func (swt *SecureWebhookToken) ID() string {
-	return swt.Claims().wc().ID
+	if swt == nil || swt.token == nil {
+		return ""
+	}
+	c := swt.Claims()
+	if c == nil {
+		return ""
+	}
+	if id, err := c.GetID(); err == nil && id != "" {
+		return id
+	}
+	if wc := c.wc(); wc != nil {
+		return wc.ID
+	}
+	return ""
 }
 
 // Issuer convenient method for accessing the Issuer claim of the SecureWebhookToken.
 func (swt *SecureWebhookToken) Issuer() string {
-	return swt.Claims().wc().Issuer
+	if swt == nil || swt.token == nil {
+		return ""
+	}
+	c := swt.Claims()
+	if c == nil {
+		return ""
+	}
+	if wc := c.wc(); wc != nil {
+		return wc.Issuer
+	}
+	return ""
 }
 
 // Webhook convenient method for accessing the Webhook claim of the SecureWebhookToken.
 func (swt *SecureWebhookToken) Webhook() Webhook {
-	return swt.Claims().wc().Webhook
+	if swt == nil || swt.token == nil {
+		return Webhook{}
+	}
+	c := swt.Claims()
+	if c == nil {
+		return Webhook{}
+	}
+	if wh, err := c.GetWebhook(); err == nil {
+		return wh
+	}
+	if wc := c.wc(); wc != nil {
+		return wc.Webhook
+	}
+	return Webhook{}
 }
 
 // SignedString returns the encoded and signed SecureWebhookToken as a JWT string.
@@ -366,6 +461,9 @@ func (swt *SecureWebhookToken) Validate() error {
 
 // String implements the Stringer interface for returning the SecureWebhookToken as a JSON string.
 func (swt *SecureWebhookToken) String() string {
+	if swt == nil || swt.token == nil {
+		return ""
+	}
 	tokenData := struct {
 		Header    map[string]any `json:"header"`
 		Payload   jwt.Claims     `json:"payload"`
@@ -555,7 +653,7 @@ func validateBody(wh *Webhook, body []byte) error {
 	if err != nil {
 		return err
 	}
-	if hs != wh.Hash.Sum() {
+	if subtle.ConstantTimeCompare([]byte(hs), []byte(wh.Hash.Sum())) != 1 {
 		return ErrInvalidData
 	}
 
