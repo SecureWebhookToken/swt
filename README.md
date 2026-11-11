@@ -7,8 +7,10 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/SecureWebhookToken/swt)](https://pkg.go.dev/github.com/SecureWebhookToken/swt)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 
-SecureWebhookToken is an [Internet-Draft](https://datatracker.ietf.org/doc/draft-knauer-secure-webhook-token-02/)
-for sending secure Webhooks, based on the [JWT](https://datatracker.ietf.org/doc/html/rfc7519) standard.
+SecureWebhookToken (SWT) is an [IETF Internet-Draft](https://datatracker.ietf.org/doc/draft-knauer-secure-webhook-token-03/)
+for sending secure, standardized Webhooks based on the [JWT](https://datatracker.ietf.org/doc/html/rfc7519) standard.
+It provides cryptographic payload integrity binding, cross-service replay defense via Audience (`aud`) validation,
+and protection against indirect prompt injection for autonomous AI agents and Agent-to-Agent (A2A) workflows.
 See [Documentation](https://securewebhooktoken.github.io) for more details.
 
 # Install

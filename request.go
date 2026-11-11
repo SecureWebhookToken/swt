@@ -11,11 +11,13 @@ import (
 // Request represents a webhook request configuration for creating SecureWebhookTokens.
 // It contains all the necessary information to build HTTP requests with embedded tokens.
 type Request struct {
-	URL     string // Target URL for the webhook request
-	Issuer  string // JWT issuer claim (iss) - typically the service sending the webhook
-	Event   string // Event name following EVENT_NAME.ACTIVITY format (e.g., "user.created")
-	HashAlg string // Hash algorithm for POST requests (SHA-256, SHA3-256, etc.). Defaults to SHA-256 if empty
-	Data    []byte // Payload data to be sent with the request
+	URL       string   // Target URL for the webhook request
+	Issuer    string   // JWT issuer claim (iss) - typically the service sending the webhook
+	Audience  string   // Recommended JWT audience claim (aud) per Draft-03 - intended recipient endpoint or subscriber
+	Audiences []string // Multiple audience recipients if applicable
+	Event     string   // Event name following EVENT_NAME.ACTIVITY format (e.g., "user.created")
+	HashAlg   string   // Hash algorithm for POST requests (SHA-256, SHA3-256, etc.). Defaults to SHA-256 if empty
+	Data      []byte   // Payload data to be sent with the request
 }
 
 // Build can be used to create a http.Request for creating and sending a
@@ -28,6 +30,11 @@ func (r *Request) Build(key any, opts ...Option) (*http.Request, error) {
 	)
 
 	claims = NewWebhookClaims(r.Issuer, r.Event)
+	if len(r.Audiences) > 0 {
+		claims.Audience = r.Audiences
+	} else if r.Audience != "" {
+		claims.Audience = []string{r.Audience}
+	}
 	if len(r.Data) > 0 {
 		hash, err := NewHash(r.HashAlg, r.Data)
 		if err != nil {

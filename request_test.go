@@ -161,3 +161,25 @@ func TestBuildRequestWithContext(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildRequestWithAudience(t *testing.T) {
+	const targetURL = "http://swt-test.com"
+	req := swt.Request{
+		URL:      targetURL,
+		Issuer:   "me",
+		Audience: "https://example.com/target",
+		Event:    "user.create",
+		Data:     []byte(`{"test":true}`),
+	}
+	httpReq, err := req.Build(secretKey)
+	assert.NoError(t, err)
+
+	authHeader := httpReq.Header.Get("Authorization")
+	assert.NotEmpty(t, authHeader)
+	tokStr := authHeader[len("Bearer "):]
+
+	tok, err := swt.Parse(tokStr, secretKey)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"https://example.com/target"}, tok.Audience())
+}
+

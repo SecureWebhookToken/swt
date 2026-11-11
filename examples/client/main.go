@@ -23,12 +23,13 @@ var secretKey = []byte("INSECURE-EXAMPLE-SECRET-DO-NOT-USE-IN-PRODUCTION")
 func main() {
 	go startServer()
 
-	// Valid webhook request
+	// Valid webhook request per Draft-03
 	swtReq := swt.Request{
-		URL:    url,
-		Issuer: issuer,
-		Event:  "send.stars",
-		Data:   []byte(`{"username": "me", "stars": "567"}`),
+		URL:      url,
+		Issuer:   issuer,
+		Audience: url,
+		Event:    "send.stars",
+		Data:     []byte(`{"username": "me", "stars": "567"}`),
 	}
 
 	req, err := swtReq.Build(secretKey)

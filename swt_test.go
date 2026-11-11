@@ -1152,6 +1152,65 @@ func TestNewHandlerFuncAdvancedScenarios(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, w3.Code)
 	})
 
+	t.Run("ExpectedIssuer option", func(t *testing.T) {
+		token, _ := swt.New("allowed-issuer", "test", nil)
+		tokenStr, _ := token.SignedString(secretKey)
+
+		handler, err := swt.NewHandlerFunc(secretKey, func(tok *swt.SecureWebhookToken, d []byte) error {
+			return nil
+		}, &swt.HandlerOptions{
+			ExpectedIssuer: "allowed-issuer",
+		})
+		assert.NoError(t, err)
+
+		// Matching issuer -> 204
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		w := httptest.NewRecorder()
+		handler(w, req)
+		assert.Equal(t, http.StatusNoContent, w.Code)
+
+		// Handler with different expected issuer -> 403 Forbidden
+		strictHandler, _ := swt.NewHandlerFunc(secretKey, func(tok *swt.SecureWebhookToken, d []byte) error {
+			return nil
+		}, &swt.HandlerOptions{
+			ExpectedIssuer: "different-issuer",
+		})
+		w2 := httptest.NewRecorder()
+		strictHandler(w2, req)
+		assert.Equal(t, http.StatusForbidden, w2.Code)
+	})
+
+	t.Run("ExpectedAudience option", func(t *testing.T) {
+		token, _ := swt.New(issuer, "test", nil, swt.WithAudience("https://my-service.com/webhook"))
+		tokenStr, _ := token.SignedString(secretKey)
+
+		// Matching audience -> 204
+		handler, err := swt.NewHandlerFunc(secretKey, func(tok *swt.SecureWebhookToken, d []byte) error {
+			assert.Equal(t, []string{"https://my-service.com/webhook"}, tok.Audience())
+			return nil
+		}, &swt.HandlerOptions{
+			ExpectedAudience: "https://my-service.com/webhook",
+		})
+		assert.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodPost, "http://example.com", nil)
+		req.Header.Set("Authorization", "Bearer "+tokenStr)
+		w := httptest.NewRecorder()
+		handler(w, req)
+		assert.Equal(t, http.StatusNoContent, w.Code)
+
+		// Mismatching audience -> 403 Forbidden per Draft-03 Section 12
+		mismatchHandler, _ := swt.NewHandlerFunc(secretKey, func(tok *swt.SecureWebhookToken, d []byte) error {
+			return nil
+		}, &swt.HandlerOptions{
+			ExpectedAudience: "https://other-service.com/webhook",
+		})
+		w2 := httptest.NewRecorder()
+		mismatchHandler(w2, req)
+		assert.Equal(t, http.StatusForbidden, w2.Code)
+	})
+
 	t.Run("Concurrent handler invocations safety", func(t *testing.T) {
 		const numRequests = 25
 		var wg sync.WaitGroup

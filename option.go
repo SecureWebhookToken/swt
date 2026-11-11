@@ -46,7 +46,7 @@ func WithAudience(ids ...string) Option {
 }
 
 // WithSigningMethod allows overriding the default signing method HS256.
-// Draft-02 supports both symmetrical and asymmetrical signatures.
+// Draft-03 supports both symmetrical and asymmetrical signatures.
 func WithSigningMethod(method jwt.SigningMethod) Option {
 	return func(swt *SecureWebhookToken) {
 		swt.token.Method = method

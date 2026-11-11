@@ -48,7 +48,7 @@ var (
 	ErrUnsupportedHashAlgorithm = errors.New("unsupported hash algorithm")
 
 	// validSigningMethods defines the allowed signing methods.
-	// Draft-02 allows both symmetric (HMAC) and asymmetric (RSA, ECDSA, EdDSA) methods.
+	// Draft-03 allows both symmetric (HMAC) and asymmetric (RSA, ECDSA, EdDSA) methods.
 	validSigningMethods = []string{
 		"HS256", "HS384", "HS512",
 		"RS256", "RS384", "RS512",
@@ -127,6 +127,8 @@ type HandlerOptions struct {
 	Logger             *slog.Logger  // Custom logger (default: slog.Default())
 	ReturnErrorDetails bool          // Return JSON error details in response body (default: false)
 	ReplayChecker      ReplayChecker // Optional replay attack protection
+	ExpectedIssuer     string        // Optional expected issuer claim (iss)
+	ExpectedAudience   string        // Recommended expected audience claim (aud) per Draft-03 Section 11/12
 }
 
 // NewHandlerFunc Creates a new http.HandlerFunc which will process an incoming
@@ -199,6 +201,30 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 			return
 		}
 
+		// Check expected issuer if provided (Draft-03 Section 12)
+		if opts.ExpectedIssuer != "" && token.Issuer() != opts.ExpectedIssuer {
+			logger.Warn("issuer mismatch", "got", token.Issuer(), "expected", opts.ExpectedIssuer, "path", r.URL.Path)
+			sendError(w, http.StatusForbidden, "invalid issuer")
+			return
+		}
+
+		// Check expected audience if provided (Draft-03 Section 11/12)
+		if opts.ExpectedAudience != "" {
+			auds := token.Audience()
+			matched := false
+			for _, aud := range auds {
+				if aud == opts.ExpectedAudience {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				logger.Warn("audience mismatch", "expected", opts.ExpectedAudience, "got", auds, "path", r.URL.Path)
+				sendError(w, http.StatusForbidden, "invalid audience")
+				return
+			}
+		}
+
 		// Check for replay attacks if replay checker is provided
 		if opts.ReplayChecker != nil {
 			jti, _ := token.Claims().GetID()
@@ -252,7 +278,7 @@ func NewHandlerFunc(secret []byte, handleFn func(token *SecureWebhookToken, data
 				return
 			}
 		} else if wh.Hash != nil {
-			// Draft-02 Section 11: If the request body is empty, the webhook claim MUST NOT contain a hash field.
+			// Draft-03 Section 11: If the request body is empty, the webhook claim MUST NOT contain a hash field.
 			logger.Error("webhook claim contains hash but request body is empty")
 			sendError(w, http.StatusBadRequest, "hash claim not allowed for empty body")
 			return
@@ -409,6 +435,18 @@ func (swt *SecureWebhookToken) Issuer() string {
 	return ""
 }
 
+// Audience convenient method for accessing the Audience claim of the SecureWebhookToken.
+func (swt *SecureWebhookToken) Audience() []string {
+	if swt == nil || swt.token == nil {
+		return nil
+	}
+	c := swt.Claims()
+	if c == nil || c.wc() == nil {
+		return nil
+	}
+	return c.wc().Audience
+}
+
 // Webhook convenient method for accessing the Webhook claim of the SecureWebhookToken.
 func (swt *SecureWebhookToken) Webhook() Webhook {
 	if swt == nil || swt.token == nil {
@@ -551,7 +589,7 @@ func (wc *WebhookClaims) GetID() (string, error) {
 	return wc.ID, nil
 }
 
-// the `webhook` (SWT) claim. See https://www.ietf.org/archive/id/draft-knauer-secure-webhook-token-02.html#name-json-web-token-claims-regis
+// the `webhook` (SWT) claim. See https://www.ietf.org/archive/id/draft-knauer-secure-webhook-token-03.html#name-json-web-token-claims-regis
 func (wc *WebhookClaims) GetWebhook() (Webhook, error) {
 	return wc.Webhook, nil
 }

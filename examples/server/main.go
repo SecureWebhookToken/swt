@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -29,28 +28,31 @@ func main() {
 		expectedIssuer = "apperia.de"
 	}
 
-	// Configure handler options
+	expectedAudience := os.Getenv("AUDIENCE")
+	if expectedAudience == "" {
+		expectedAudience = "https://apperia.de/webhook"
+	}
+
+	// Configure handler options per Draft-03
 	opts := &swt.HandlerOptions{
 		MaxBodySize:        10 * 1024 * 1024, // 10MB
 		ReturnErrorDetails: true,             // Useful for debugging examples
+		ExpectedIssuer:     expectedIssuer,
+		ExpectedAudience:   expectedAudience,
 	}
 
 	// Create the webhook handler
 	handler, err := swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken, data []byte) error {
-		// 1. Verify the issuer
-		if token.Issuer() != expectedIssuer {
-			slog.Warn("Invalid issuer", "got", token.Issuer(), "want", expectedIssuer)
-			return fmt.Errorf("invalid issuer")
-		}
-
-		// 2. Access webhook claims
+		// 1. Access webhook claims
 		wh := token.Webhook()
 		slog.Info("Received webhook", 
 			"event", wh.Event, 
 			"jti", token.ID(),
+			"issuer", token.Issuer(),
+			"audience", token.Audience(),
 			"retry_count", wh.RetryCount)
 
-		// 3. Process the payload data
+		// 2. Process the payload data
 		if len(data) > 0 {
 			slog.Info("Payload data received", "size", len(data), "content", string(data))
 		} else {
