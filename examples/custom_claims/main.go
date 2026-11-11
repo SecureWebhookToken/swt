@@ -2,10 +2,11 @@ package main
 
 import (
 	"fmt"
-	"github.com/SecureWebhookToken/swt"
-	"github.com/golang-jwt/jwt/v5"
 	"log/slog"
 	"time"
+
+	"github.com/SecureWebhookToken/swt"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 // WARNING: This is a weak secret for demonstration purposes only!

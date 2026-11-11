@@ -35,8 +35,8 @@ func main() {
 
 	// Configure handler options per Draft-03
 	opts := &swt.HandlerOptions{
-		MaxBodySize:        10 * 1024 * 1024,                            // 10MB
-		ReturnErrorDetails: true,                                        // Useful for debugging examples
+		MaxBodySize:        10 * 1024 * 1024, // 10MB
+		ReturnErrorDetails: true,             // Useful for debugging examples
 		ExpectedIssuer:     expectedIssuer,
 		ExpectedAudience:   expectedAudience,
 		ReplayChecker:      swt.NewMemoryReplayChecker(5 * time.Minute), // In-memory replay protection
@@ -46,8 +46,8 @@ func main() {
 	handler, err := swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken, data []byte) error {
 		// 1. Access webhook claims
 		wh := token.Webhook()
-		slog.Info("Received webhook", 
-			"event", wh.Event, 
+		slog.Info("Received webhook",
+			"event", wh.Event,
 			"jti", token.ID(),
 			"issuer", token.Issuer(),
 			"audience", token.Audience(),
@@ -62,7 +62,6 @@ func main() {
 
 		return nil
 	}, opts)
-
 	if err != nil {
 		slog.Error("Failed to create handler", "error", err)
 		os.Exit(1)
@@ -72,7 +71,7 @@ func main() {
 	http.Handle("/webhook", handler)
 
 	slog.Info("Secure Webhook Server started", "port", port, "issuer", expectedIssuer)
-	
+
 	serverAddr := ":" + port
 	server := &http.Server{
 		Addr:              serverAddr,

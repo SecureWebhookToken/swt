@@ -65,6 +65,14 @@ show-version: ## Show current version
 	@echo "Current version: $(VERSION)"
 
 ## —— Quality & Security 🧙 ———————————————————————————————————————————————————————————————————————————————————
+.PHONY: fmt
+fmt: ## Format code with go fmt
+	@$(GO) fmt ./...
+
+.PHONY: gofumpt
+gofumpt: ## Format code with gofumpt (stricter gofmt)
+	@gofumpt -w .
+
 .PHONY: lint
 lint: ## Lint project with golangci-lint
 	@golangci-lint run
@@ -97,7 +105,7 @@ vuln: ## Run security checks (gosec and govulncheck)
 	@govulncheck ./...
 
 .PHONY: check
-check: lint test vuln ## Run all verification checks (lint, test, vuln)
+check: fmt gofumpt lint test vuln ## Run all verification checks (fmt, gofumpt, lint, test, vuln)
 
 .PHONY: update
 update: update-internal lint test coverage ## Update all dependencies and verify

@@ -31,11 +31,10 @@ const (
 
 func init() {
 	// Disable default logging with slog
-	//slog.SetDefault(slog.New(slogscope.NewNilHandler()))
+	// slog.SetDefault(slog.New(slogscope.NewNilHandler()))
 }
 
 func TestNew(t *testing.T) {
-
 	hash := swt.NewHashFromString("sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
 	tests := []struct {
 		name  string
@@ -112,7 +111,6 @@ func TestNewWithClaims(t *testing.T) {
 }
 
 func TestSecureWebhookToken_SignedString(t *testing.T) {
-
 	hash := swt.NewHashFromString("sha-256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
 	signingKey := []byte("test")
 	tests := []struct {
@@ -204,7 +202,8 @@ func TestSecureWebhookToken_Validate(t *testing.T) {
 						NotBefore: jwt.NewNumericDate(time.Now()),
 						IssuedAt:  jwt.NewNumericDate(time.Now()),
 						ID:        "1",
-					}})
+					},
+				})
 				return t
 			}(),
 			wantErr: jwt.ErrTokenRequiredClaimMissing,
@@ -222,7 +221,8 @@ func TestSecureWebhookToken_Validate(t *testing.T) {
 						NotBefore: nil,
 						IssuedAt:  jwt.NewNumericDate(time.Now()),
 						ID:        "1",
-					}})
+					},
+				})
 				return t
 			}(),
 			wantErr: jwt.ErrTokenRequiredClaimMissing,
@@ -351,7 +351,7 @@ func TestParse(t *testing.T) {
 		{
 			name:     "Invalid token: not a SecureWebhookToken",
 			tokenStr: jwtInvalidSecureWebhookTokenStr,
-			wantErr:  swt.ErrInvalidHeaderClaim, //jwt.ErrTokenInvalidClaims, //
+			wantErr:  swt.ErrInvalidHeaderClaim, // jwt.ErrTokenInvalidClaims, //
 		},
 	}
 
@@ -1437,4 +1437,3 @@ func TestNewHasher(t *testing.T) {
 		assert.Nil(t, h)
 	})
 }
-

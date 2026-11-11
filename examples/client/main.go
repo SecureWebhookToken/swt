@@ -75,7 +75,7 @@ func startServer() {
 	handler, err := swt.NewHandlerFunc(secretKey, func(token *swt.SecureWebhookToken, data []byte) error {
 		slog.Info("Successfully received token: " + token.String())
 
-		//Validate issuer
+		// Validate issuer
 		if token.Issuer() != issuer {
 			return fmt.Errorf("invalid issuer")
 		}
