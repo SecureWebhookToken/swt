@@ -137,17 +137,28 @@ type MemoryReplayChecker struct {
 	mu      sync.Mutex
 	entries map[string]time.Time
 	ttl     time.Duration
+	nowFunc func() time.Time
 }
 
 // NewMemoryReplayChecker creates a new in-memory ReplayChecker with the specified TTL.
 // If ttl <= 0, defaultExpiration (5 minutes) is used.
 func NewMemoryReplayChecker(ttl time.Duration) *MemoryReplayChecker {
+	return NewMemoryReplayCheckerWithClock(ttl, nil)
+}
+
+// NewMemoryReplayCheckerWithClock creates an in-memory ReplayChecker using a custom clock function.
+// If nowFunc is nil, time.Now is used.
+func NewMemoryReplayCheckerWithClock(ttl time.Duration, nowFunc func() time.Time) *MemoryReplayChecker {
 	if ttl <= 0 {
 		ttl = defaultExpiration
+	}
+	if nowFunc == nil {
+		nowFunc = time.Now
 	}
 	return &MemoryReplayChecker{
 		entries: make(map[string]time.Time),
 		ttl:     ttl,
+		nowFunc: nowFunc,
 	}
 }
 
@@ -161,7 +172,11 @@ func (m *MemoryReplayChecker) CheckAndRecord(_ context.Context, jti string) erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	now := time.Now()
+	nowFn := m.nowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	now := nowFn()
 	// Periodic purge of expired entries
 	if len(m.entries) > 500 {
 		for id, exp := range m.entries {
@@ -188,6 +203,7 @@ type HandlerOptions struct {
 	ExpectedAudience   string                              // Recommended expected audience claim (aud) per Draft-03 Section 11/12
 	ClockSkew          time.Duration                       // Clock skew tolerance for time-based claims validation (default: 1 minute per Draft-03)
 	KeyProvider        func(token *jwt.Token) (any, error) // Dynamic key provider for key rotation and JWKS (overrides secret)
+	NowFunc            func() time.Time                    // Optional clock override for deterministic verification (defaults to time.Now)
 }
 
 // NewHandlerFunc Creates a new http.HandlerFunc which will process an incoming
@@ -281,7 +297,12 @@ func validateWebhookRequest(
 		clockSkew = time.Minute
 	}
 
-	token, err := Parse(tokenStr, key, WithLeeway(clockSkew))
+	parseOpts := []ParseOption{WithLeeway(clockSkew)}
+	if opts.NowFunc != nil {
+		parseOpts = append(parseOpts, WithTimeFunc(opts.NowFunc))
+	}
+
+	token, err := Parse(tokenStr, key, parseOpts...)
 	if err != nil {
 		logger.Warn("parse token error", "error", err, "path", r.URL.Path)
 		sendError(w, http.StatusBadRequest, "invalid or expired token")
@@ -400,7 +421,8 @@ func validateWebhookRequest(
 }
 
 type parseConfig struct {
-	leeway time.Duration
+	leeway   time.Duration
+	timeFunc func() time.Time
 }
 
 // ParseOption configures token parsing behavior.
@@ -411,6 +433,13 @@ type ParseOption func(*parseConfig)
 func WithLeeway(leeway time.Duration) ParseOption {
 	return func(c *parseConfig) {
 		c.leeway = leeway
+	}
+}
+
+// WithTimeFunc sets a custom clock function used during JWT time claim validation.
+func WithTimeFunc(fn func() time.Time) ParseOption {
+	return func(c *parseConfig) {
+		c.timeFunc = fn
 	}
 }
 
@@ -477,6 +506,9 @@ func ParseWithClaims(tokenStr string, claims Claims, key any, opts ...ParseOptio
 	}
 	if cfg.leeway > 0 {
 		jwtParserOpts = append(jwtParserOpts, jwt.WithLeeway(cfg.leeway))
+	}
+	if cfg.timeFunc != nil {
+		jwtParserOpts = append(jwtParserOpts, jwt.WithTimeFunc(cfg.timeFunc))
 	}
 
 	if swt.token, err = jwt.ParseWithClaims(
